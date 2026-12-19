@@ -14,6 +14,6 @@
   - CloudWatch 증거 요약
   - Slack 메시지
   - Ops Agent 웹훅
-- 권한: [docs/DESIGN.md](../docs/DESIGN.md) §4, §8-1(Delete 없음)
+- 권한: 증거 버킷 Get/Put/List(Delete 없음), 대상 네임스페이스 읽기 전용(secrets 제외), 증거 로그 그룹 PutLogEvents
 - 수집 증거: Pod·Deployment·Event, current·previous 로그, Loki 로그(앱·노드), 관련 메트릭, 최근 변경(Argo 이력, Config 커밋)
 - 시험 항목: 동시 생성 경합, 412 재시도, 403과 404 구분, 마스킹, 같은 장애 반복 시 INC 1개, 서로 다른 장애 시 INC 2개

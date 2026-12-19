@@ -7,5 +7,5 @@
   2. `ListJournalRecords`로 조사 요약과 완화 요약(md)을 받아 S3에 저장한다.
   3. 상태 표지에 `task_id`와 `match_method`를 기록한다.
   4. 완료 이벤트면 SSM으로 Kiro를 호출하고, 실패나 시간 초과는 Slack에 직접 보고한다.
-- 규칙: `match_method=time`이나 미매칭이면 Kiro에 "보고 전용"으로 전달한다. 조치안은 만들지 않는다([SAFETY_RULES.md](../../docs/SAFETY_RULES.md) R1).
-- 권한: [docs/DESIGN.md](../../docs/DESIGN.md) §4
+- 규칙: `match_method=time`이나 미매칭이면 Kiro에 "보고 전용"으로 전달한다. 조치안은 만들지 않는다(자동 복구 금지 조건 R1).
+- 권한: `ListJournalRecords`, 증거 버킷 상태 Get/Put/List, 지정 SSM 문서 실행, Slack 봇 토큰 읽기

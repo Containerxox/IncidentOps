@@ -1,3 +1,6 @@
+# 설계·계획·결정·검증·진행 문서는 로컬에서만 관리한다(GitHub에는 올리지 않는다).
+docs/
+
 # Terraform: 실제 변수값·백엔드 설정·State·plan 파일은 Git에 넣지 않는다.
 *.tfvars
 !*.tfvars.example

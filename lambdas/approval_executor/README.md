@@ -13,5 +13,5 @@
 - 허용 조치:
   - `delete_pod`: `parking-guardian` 네임스페이스에서 UID 조건을 붙여 삭제한다.
   - `merge_pr`: Approver App이 승인된 SHA에 `incidentops/approval=success`를 기록한 뒤 병합한다.
-- 규칙: [docs/SAFETY_RULES.md](../../docs/SAFETY_RULES.md)의 R1~R5
+- 규칙: 매칭 확인(R1), Slack 승인 재검증(R2), PR 병합 전 SHA·diff·허용 경로 재검증(R3), Pod 삭제 전 UID·알림·장애 상태 재검증(R4), 1회 실행 보장(R5)
 - 설정: VPC 연결(EKS private endpoint), 예약 동시성 1, 실행 역할의 신뢰 주체는 `lambda.amazonaws.com`만

@@ -11,4 +11,4 @@
 - 둘 파일(예정): systemd 유닛, Crew 설정, 권한 YAML(deny 규칙), 설치 스크립트, 보고서 형식
 - 주의:
   - `dangerously_skip_permissions`는 쓰지 않는다.
-  - Kiro 설정이 뚫려도 실행 권한이 없도록 IAM으로 막는다([docs/DECISIONS.md](../docs/DECISIONS.md) D3).
+  - Kiro 설정이 뚫려도 실행 권한이 없도록 IAM으로 막는다(승인 실행 Lambda와 IAM 수준 분리).
