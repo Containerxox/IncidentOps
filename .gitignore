@@ -1,0 +1,40 @@
+# Terraform: 실제 변수값·백엔드 설정·State·plan 파일은 Git에 넣지 않는다.
+*.tfvars
+!*.tfvars.example
+backend.hcl
+*.tfstate
+*.tfstate.*
+.terraform/
+.terraform.lock.hcl.bak
+tfplan*
+*.tfplan
+crash.log
+
+# 비밀값·로컬 환경
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.coverage
+dist/
+build/
+
+# Lambda 패키징 결과
+*.zip
+
+# 장애 시험 중 내려받은 실제 증거(마스킹 전일 수 있음)
+scenarios/results/raw/
+
+# OS·편집기
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
