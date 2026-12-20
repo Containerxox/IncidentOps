@@ -1,0 +1,3 @@
+# Lambda 배포 묶음에 함께 넣는다. 런타임 기본 boto3 는 리전마다 버전이 달라 devops-agent 클라이언트가 없을 수 있다.
+# 1.45.5: devops-agent 클라이언트, S3 PutObject IfMatch/IfNoneMatch 지원 확인(2026-12-20, python:3.14).
+boto3==1.45.5

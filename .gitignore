@@ -59,3 +59,8 @@ scenarios/results/raw/
 Thumbs.db
 .vscode/
 .idea/
+
+# 이벤트 처리 Lambda(L4): GitHub 에는 실행·배포에 필요한 handler.py·ioevent/*.py·requirements.txt 만 올린다.
+# 테스트·음성 대조 스크립트·README 는 삭제하지 않고 같은 위치에서 로컬로만 관리한다.
+lambdas/event_handler/tests/
+lambdas/event_handler/**/*.md

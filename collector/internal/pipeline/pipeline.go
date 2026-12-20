@@ -63,6 +63,13 @@ var NoticeText = map[string]string{
 	"ops_timed_out": "Ops Agent 조사 시간 초과: 조사가 Timed Out 상태로 끝났다. 증거로 수동 조사한다.",
 	"ops_cancelled": "Ops Agent 조사 취소: 조사가 Cancelled 상태로 끝났다. 필요하면 수동으로 다시 시작한다.",
 	"kiro_failed":   "Kiro 전달 실패: Kiro Crew 실행 요청(SSM)이 실패했다. Kiro EC2 상태를 확인한다.",
+	"kiro_uncertain": "Kiro 전달 결과 확인 필요: Kiro Crew 실행 요청(SSM)의 결과를 확정할 수 없다(응답 없음 또는 서버 오류). " +
+		"중복 실행을 막기 위해 다시 보내지 않았다. SSM Run Command 기록과 Kiro EC2 를 확인한다.",
+	"ops_linked":              "Ops Agent 조사 연결됨: 이 조사가 다른 조사·사건에 연결(Linked)돼 결과가 오지 않는다. Kiro 보고를 요청하지 않았다. Ops Agent 콘솔에서 연결 대상을 확인한다.",
+	"ops_summary_unavailable": "Ops Agent 조사 요약 확인 불가: 조사는 끝났지만 요약을 조회하거나 저장하지 못했다. Kiro 보고를 요청하지 않았다. Ops Agent 콘솔에서 조사 결과를 확인하고 수동 대응한다.",
+	"ops_occurrence_mismatch": "조사 결과가 현재 발생과 맞지 않음: 조사가 같은 사건의 이전 발생(재발 전)에 대한 것이다. 현재 장애의 Kiro 보고와 복구 절차로 연결하지 않았다. 필요하면 현재 증거로 새로 조사한다.",
+	"ops_match_conflict":      "조사와 사건의 연결 불확실: 조사 요약에 다른 사건 번호가 함께 나온다. Kiro 보고를 요청하지 않았다. 조사 결과를 확인해 어느 사건의 조사인지 사람이 판단한다.",
+	"ops_skipped":             "Ops Agent 조사 건너뜀: 조사가 Skipped 상태로 끝나 결과가 없다. Kiro 보고를 요청하지 않았다. 증거로 수동 조사한다.",
 }
 
 // rootTodo 는 예외 스레드 루트에 붙이는 안내다.

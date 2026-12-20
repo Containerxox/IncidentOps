@@ -225,7 +225,7 @@ type State struct {
 	Thread         *Thread                 `json:"thread"` // 정식 Slack 스레드(없으면 null)
 	Investigation  *InvestigationSummary   `json:"investigation"`
 	TaskID         *string                 `json:"task_id"`      // 확정된 조사 ID(L4 Lambda 가 매칭 후 기록)
-	MatchMethod    *string                 `json:"match_method"` // body | time (L4). 웹훅 응답 ID 로는 설정하지 않는다
+	MatchMethod    *string                 `json:"match_method"` // L4 가 확정한 연결 방법: webhook_id(웹훅 응답 ID 후보 == 이벤트 task_id)만. 본문 INC·시간 근접은 연결하지 않는다(D33)
 	Notices        map[string]string       `json:"notices"`
 	PendingNotices []Notice                `json:"pending_notices"`
 
