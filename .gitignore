@@ -30,6 +30,24 @@ __pycache__/
 dist/
 build/
 
+# Go 빌드 결과물·테스트 산출물
+collector/collector
+collector/collector.exe
+/bin/
+*.test
+*.out
+coverage.*
+
+# Evidence Collector: GitHub 에는 실행·빌드·배포에 필요한 소스(.go)·go.mod·go.sum·이후 Dockerfile 만 올린다.
+# 아래 테스트 코드·테스트 데이터·문서는 삭제하지 않고 같은 위치에서 로컬로만 관리한다(L4·L5 가 golden 상태 JSON 을 계속 쓴다).
+collector/**/*_test.go
+collector/**/testdata/
+collector/internal/testkit/
+collector/internal/leaktest/
+# 메모리 저장소는 테스트(testkit)에서만 쓴다. 실행 파일은 S3 구현만 쓴다.
+collector/internal/store/memory.go
+collector/**/*.md
+
 # Lambda 패키징 결과
 *.zip
 
