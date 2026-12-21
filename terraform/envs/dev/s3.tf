@@ -6,8 +6,9 @@
 #   unmatched/...                            매칭되지 않은 조사          (L4)
 
 resource "aws_s3_bucket" "evidence" {
-  # 계정 ID 를 넣어 전역 이름 충돌을 피한다. 이름은 출력하지만 문서·대화에는 옮기지 않는다.
-  bucket = "${var.name_prefix}-evidence-${local.account_id}"
+  # 계정 ID 를 넣지 않는다. 넣으면 Collector 의 마스킹이 이름을 가려 Ops Agent 가 받는 증거 경로(s3://...)가 깨진다.
+  # S3 이름은 전 세계에서 하나뿐이다. 다른 계정이 이미 쓰고 있으면 apply 가 실패한다(그때 이름을 바꾼다).
+  bucket = "incidentops-evidence-yh"
 
   # 객체가 남아 있으면 destroy 가 실패한다(증거·감사 기록 보호). 지우려면 백업과 사용자 확인 후 비운다(L6 문서 §삭제).
   force_destroy = false
