@@ -14,6 +14,8 @@
   external(Lambda 가 바꾸기 전에 대상이 외부에서 바뀜) / uncertain(결과를 확정하지 못함).
 결과를 모르는 실행(시간 초과 등)은 다시 보내지 않는다. 읽기 조회는 한 번 보고 결과를 확정하지 않는다(아직 바뀌지 않았어도 실패로 보지 않는다).
 확정할 수 없으면 uncertain 으로 남기고 사람에게 알린다(Collector 는 uncertain 을 자동 확인하지 않는다).
+감사 기록(audit.py): 실행 기록에는 계획(planned_calls)과 실제로 시도한 변경 요청(api_calls)을 나눠 적는다.
+  실행하지 않고 끝난 execute 요청은 actions/attempts/<사건>/ 에 사유와 반복 횟수를 남긴다(실행 기록과 섞이지 않는다).
 """
 
 from __future__ import annotations
@@ -26,9 +28,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from . import actions, config, http, manifests, mask, rules, slack, timeutil
-from .github import GitHubError
-from .kube import KubeError
+from . import actions, audit, config, http, manifests, mask, rules, slack, timeutil
+from .audit import Trace
+from .github import GitHubError, merge_call, status_call
+from .kube import KubeError, delete_call
 from .slack import SlackError, ts_key
 from .state import Abort, Conflict, Gone, decode, encode, l5, load_open, mutate, obj
 from .store import Precondition, Store, Unavailable
@@ -43,9 +46,10 @@ BOUND_BY = "approval-lambda"
 class Reject(Exception):
     """요청을 거부한다(아무것도 실행하지 않았다)."""
 
-    def __init__(self, reason: str, *, post_to: str | None = None, retry: bool = False) -> None:
+    def __init__(self, reason: str, *, post_to: str | None = None, retry: bool = False, code: str = "approval_rejected") -> None:
         super().__init__(reason)
         self.reason = reason
+        self.code = code  # 감사 기록의 사유 종류: approval_rejected | plan_changed | state_changed | target_changed | check_unavailable
         self.post_to = post_to  # 거부 사유를 게시할 스레드 ts(None 이면 게시하지 않는다)
         self.retry = retry
 
@@ -64,6 +68,7 @@ class Deps:
 class Outcome:
     status: str  # executed | failed | external | uncertain
     detail: str
+    code: str  # ok | not_sent | approval_status_failed | precheck_failed | api_rejected | target_replaced | unknown
     merge_sha: str = ""
     pod_uid: str = ""
     warnings: list[str] = field(default_factory=list)
@@ -98,9 +103,17 @@ class Service:
     def __init__(self, cfg: config.Config, deps: Deps) -> None:
         self.cfg = cfg
         self.d = deps
+        self.ex = audit.Executor()  # 지금 처리하는 Lambda 요청(Lambda 는 한 실행 환경에서 요청을 하나씩 처리한다)
 
     # ================= 입구 =================
-    def handle(self, event: Any) -> dict[str, Any]:
+    def handle(self, event: Any, executor: audit.Executor | None = None) -> dict[str, Any]:
+        self.ex = executor or audit.Executor()
+        out = self._handle(event)
+        if self.ex.request_id:
+            out["lambda_request_id"] = self.ex.request_id  # Kiro 실행 기록과 이 Lambda 의 로그·실행 기록을 잇는 값
+        return out
+
+    def _handle(self, event: Any) -> dict[str, Any]:
         if not isinstance(event, dict):
             return {"result": "rejected", "reason": "요청 형식 오류"}
         op, channel = event.get("op"), event.get("channel")
@@ -355,47 +368,75 @@ class Service:
 
     # ================= execute =================
     def execute(self, channel: str, thread_ts: str) -> dict[str, Any]:
+        """실행하지 않고 끝나면(거부, 조회 실패) 그 사실을 actions/attempts/ 에 남긴다. 남기지 못해도 결과는 바뀌지 않는다."""
+        att = audit.Attempt()
+        try:
+            return self._execute(channel, thread_ts, att)
+        except Reject as e:
+            if not e.retry:
+                self._not_executed(att, e.code, e.reason)
+            raise
+        except (Unavailable, SlackError, GitHubError, KubeError, Gone) as e:
+            self._not_executed(att, "record_unavailable" if att.stage in ("claim", "consume", "record") else "check_unavailable", mask.err(e))
+            raise
+
+    def _not_executed(self, att: audit.Attempt, code: str, reason: str) -> None:
+        if att.skip or not att.incident_id:
+            return  # 이미 실행 기록이 있거나 어느 사건인지 모른다: 로그에만 남는다
+        saved = audit.save_attempt(self.d.store, att, code, reason, self.ex, self.d.now(), self.d.sleep)
+        self._log("not_executed", incident=att.incident_id, action=att.action_id[:12], stage=att.stage, code=code, attempt_record=saved)
+
+    def _execute(self, channel: str, thread_ts: str, att: audit.Attempt) -> dict[str, Any]:
         skey, st = self._find_by_thread(channel, thread_ts)
         inc = str(st.get("incident_id") or "")
         if not _INC.match(inc):
             raise Reject("사건 번호 형식 오류", post_to=thread_ts)
+        att.incident_id, att.task_id = inc, str(st.get("task_id") or "")
         th = obj(st, "thread")
         if th.get("status") != "posted" or th.get("channel") != channel or th.get("ts") != thread_ts:
             raise Reject("이 스레드는 이 사건의 정식 스레드가 아니다(다른 사건·중복 보고서 스레드의 승인은 쓰지 않는다)",
-                         post_to=thread_ts)
+                         post_to=thread_ts, code="state_changed")
         if st.get("status") != "open":
-            raise Reject("사건이 이미 해소됐다(실행하지 않는다)", post_to=thread_ts)
+            raise Reject("사건이 이미 해소됐다(실행하지 않는다)", post_to=thread_ts, code="state_changed")
         ax = obj(st, "approval_executor")
         pa, plan = obj(st, "pending_action"), obj(ax, "plan")
         if not pa:
             last = obj(ax, "last")
             if last.get("action_id"):
+                att.skip = True
                 return self._previous(channel, thread_ts, skey, inc, str(last["action_id"]))
             raise Reject("승인 대기 중인 조치안이 없다", post_to=thread_ts)
         aid = str(pa.get("action_id") or "")
+        att.action_id, att.plan_id, att.kind = aid, str(plan.get("plan_id") or ""), str(pa.get("kind") or "")
         rec = self.d.store.get(action_key(inc, aid))
         if rec is not None:
+            att.skip = True
             return self._previous(channel, thread_ts, skey, inc, aid)
         bad = rules.r1(st)
         if bad:
             raise Reject("; ".join(bad), post_to=thread_ts)
         if pa.get("occurrence") != st.get("reopen_count"):
-            raise Reject("조치안이 재발 전 발생의 것이다(occurrence 불일치)", post_to=thread_ts)
+            raise Reject("조치안이 재발 전 발생의 것이다(occurrence 불일치)", post_to=thread_ts, code="state_changed")
         if plan.get("action_id") != aid or plan.get("message_ts") != pa.get("message_ts") or not plan.get("confirm_ts") \
                 or plan.get("thread_ts") != thread_ts:
             raise Reject("등록 기록이 맞지 않는다(조치안을 다시 등록해야 한다)", post_to=thread_ts)
         act = actions.Action(str(pa.get("kind")), {k: str(v) for k, v in (pa.get("target") or {}).items()}, aid)
+        att.stage = "approval"
         fresh = self._thread_approvals(channel, thread_ts, st, inc, act)
         approval = next((m for m in fresh if self.d.store.get(approval_key(channel, str(m["ts"]))) is None), None)
         if approval is None:
             raise Reject("R2-1: 이미 사용한 승인이다(새로 승인해야 한다)", post_to=thread_ts)
 
+        att.approval_ts, att.approval_user = str(approval["ts"]), str(approval.get("user") or "")
+
         # 실제 대상 재검증
+        att.stage = "verify"
         live, warnings, _ = self._verify_live(st, act)
         if live:
-            raise Reject("실행 전 재검증 실패:\n- " + "\n- ".join(live[:8]), post_to=thread_ts)
+            raise Reject("실행 전 재검증 실패:\n- " + "\n- ".join(live[:8]), post_to=thread_ts, code="target_changed")
 
         # 상태 선점: 검증한 조치안 버전이 그대로일 때만 inflight 를 기록한다(그 뒤의 재등록은 막힌다).
+        att.stage = "claim"
         pid = str(plan["plan_id"])
         claimed_at = timeutil.iso(self.d.now())
 
@@ -411,17 +452,21 @@ class Service:
         try:
             mutate(self.d.store, skey, claim, sleep=self.d.sleep)
         except Abort as e:
-            raise Reject(f"승인 확인 뒤 사건 상태·조치안이 바뀌었다({e.reason}). 실행하지 않는다", post_to=thread_ts) from None
+            raise Reject(f"승인 확인 뒤 사건 상태·조치안이 바뀌었다({e.reason}). 실행하지 않는다", post_to=thread_ts,
+                         code="state_changed") from None
 
         user = str(approval.get("user"))
         base_rec = {"incident_id": inc, "action_id": aid, "plan_id": pid, "kind": act.kind, "target": act.target,
                     "state_key": skey, "occurrence": int(st.get("reopen_count") or 0),
                     "approval": {"channel": channel, "thread_ts": thread_ts, "ts": approval["ts"], "user": user},
                     "claimed_at": claimed_at}
+        att.stage, att.approval_consumed = "consume", None
         try:
             self.d.store.put(approval_key(channel, str(approval["ts"])), _json({**base_rec, "consumed_at": claimed_at}),
                              if_none_match=True)
+            att.approval_consumed = True
         except Precondition:
+            att.approval_consumed = True
             self._release(skey, aid)
             raise Reject("R2-1: 이미 사용한 승인이다(새로 승인해야 한다)", post_to=thread_ts) from None
         except Unavailable:
@@ -429,33 +474,60 @@ class Service:
             raise
         # 실행 직전 재검증: 선점·승인 소비 뒤에 바뀐 것이 없는지 S3·Slack·실제 대상을 다시 읽는다. 실패하면 실행하지 않는다.
         # 실행 기록을 만들기 전이므로, 같은 조치는 새 승인으로 다시 시도할 수 있다(소비한 승인은 다시 쓰지 않는다).
+        att.stage = "preflight"
         pre, warnings, pre_info = self._preflight(channel, thread_ts, skey, inc, act, pid, str(pa["message_ts"]),
                                                   str(approval["ts"]), claimed_at)
         if pre:
             self._release(skey, aid)
             raise Reject("실행 직전 재검증 실패. 실행하지 않았다(사용한 승인은 다시 쓸 수 없으므로 새로 승인해야 한다):\n- " +
-                         "\n- ".join(pre[:8]), post_to=thread_ts)
+                         "\n- ".join(pre[:8]), post_to=thread_ts, code=str(pre_info.get("code") or "target_changed"))
+        # 실행 기록은 변경 요청보다 먼저 만든다. api_calls 가 null 이면 "요청했는지 확인할 수 없다"는 뜻이다(중단된 실행).
+        att.stage = "record"
+        base_rec = {**base_rec, **self._audit_fields(st, plan, act, str(approval["ts"]))}
         try:
             etag = self.d.store.put(action_key(inc, aid), _json({**base_rec, "status": "executing"}), if_none_match=True)
         except Precondition:
+            att.skip = True
             self._release(skey, aid)
             return self._previous(channel, thread_ts, skey, inc, aid)
         except Unavailable:
             self._release(skey, aid)
             raise
 
+        att.skip = True
         self._log("executing", incident=inc, action=aid[:12], kind=act.kind)
         link = slack.link(channel, str(approval["ts"]))
         # executed_at 은 실행 요청 직전 시각이다. Collector 는 이 시각 뒤에 만들어진 Pod 를 새 Pod 로 본다
         # (삭제 직후 ReplicaSet 이 바로 새 Pod 를 만들므로 끝난 시각을 쓰면 새 Pod 를 놓친다).
         started_at = timeutil.iso(self.d.now())
-        outcome = self._pod_delete(act) if act.kind == "pod_delete" else \
-            self._pr_merge(act, user, link, str(pre_info.get("main_sha") or ""))
+        trace = Trace(self.ex, self.d.now)
+        outcome = self._pod_delete(act, trace) if act.kind == "pod_delete" else \
+            self._pr_merge(act, inc, user, link, str(pre_info.get("main_sha") or ""), trace)
         outcome.warnings = warnings + outcome.warnings
         rec_full = {**base_rec, "started_at": started_at, "status": outcome.status, "detail": outcome.detail, "finished_at": timeutil.iso(self.d.now()),
+                    "result_code": outcome.code, "api_calls": trace.calls,
                     "merge_sha": outcome.merge_sha, "pod_uid": outcome.pod_uid, "argo_app": act.target.get("argo_app", ""),
                     "warnings": outcome.warnings}
+        if act.kind == "pr_merge":
+            rec_full["approval_status"] = audit.approval_status(trace.calls)
         return self._finish(channel, thread_ts, skey, inc, rec_full, etag)
+
+    def _audit_fields(self, st: dict[str, Any], plan: dict[str, Any], act: actions.Action, approval_ts: str) -> dict[str, Any]:
+        """실행 기록에 더하는 연결 정보: 조사, 승인한 조치안, Lambda 실행, 보내려는 요청(아직 보내지 않았다)."""
+        t = act.target
+        if act.kind == "pod_delete":
+            planned = [delete_call(t["pod"], t["uid"])]
+        else:
+            repo = self.cfg.github_repo
+            planned = [status_call(repo, t["head_sha"], "success"), merge_call(repo, int(t["pr"]), t["head_sha"])]
+        kiro = obj(obj(st, "event_handler"), "kiro_request")
+        return {
+            "record_version": audit.RECORD_VERSION,
+            "trace": {"task_id": st.get("task_id"), "match_method": st.get("match_method"), "evidence_prefix": st.get("prefix"),
+                      "report_request_id": obj(st, "report").get("request_id"), "ssm_command_id": kiro.get("command_id")},
+            "approved": {"message_ts": plan.get("message_ts"), "message_sha256": plan.get("message_sha256"),
+                         "confirm_ts": plan.get("confirm_ts"), "approved_at": timeutil.iso(ts_time(approval_ts))},
+            "executor": self.ex.record(), "planned_calls": planned, "api_calls": None, "result_code": None}
 
     def _thread_approvals(self, channel: str, thread_ts: str, st: dict[str, Any], inc: str,
                           act: actions.Action) -> list[dict[str, Any]]:
@@ -465,21 +537,21 @@ class Service:
         by_ts = {str(m.get("ts")): m for m in msgs}
         pm = by_ts.get(str(pa.get("message_ts")))
         if pm is None or pm.get("subtype") not in (None, "", "bot_message") or pm.get("bot_id") != self.cfg.kiro_bot_id:
-            raise Reject("등록된 조치안 메시지가 없어졌다(삭제됨). 승인을 쓰지 않는다", post_to=thread_ts)
+            raise Reject("등록된 조치안 메시지가 없어졌다(삭제됨). 승인을 쓰지 않는다", post_to=thread_ts, code="plan_changed")
         ptext = str(pm.get("text") or "")
         if pm.get("edited") or actions.sha256(ptext) != plan.get("message_sha256"):
-            raise Reject("등록 뒤 조치안 메시지가 수정됐다. 승인을 쓰지 않는다", post_to=thread_ts)
+            raise Reject("등록 뒤 조치안 메시지가 수정됐다. 승인을 쓰지 않는다", post_to=thread_ts, code="plan_changed")
         try:
             again = actions.parse(ptext, inc)
         except actions.BlockError:
             again = None
         if again is None or again.action_id != act.action_id or again.target != act.target:
-            raise Reject("조치안 메시지와 등록된 조치가 다르다", post_to=thread_ts)
+            raise Reject("조치안 메시지와 등록된 조치가 다르다", post_to=thread_ts, code="plan_changed")
         cm = by_ts.get(str(plan.get("confirm_ts")))
         if cm is None or cm.get("subtype") not in (None, "", "bot_message") or not cm.get("bot_id") or cm.get("edited"):
-            raise Reject("승인 대상 확인 메시지가 없어졌거나 바뀌었다. 조치안을 다시 등록해야 한다", post_to=thread_ts)
+            raise Reject("승인 대상 확인 메시지가 없어졌거나 바뀌었다. 조치안을 다시 등록해야 한다", post_to=thread_ts, code="plan_changed")
         if rules.newer_plans(msgs, str(pa["message_ts"]), self.cfg.kiro_bot_id):
-            raise Reject("등록된 조치안 뒤에 새 조치안이 올라왔다. 새 조치안을 등록하고 다시 승인해야 한다", post_to=thread_ts)
+            raise Reject("등록된 조치안 뒤에 새 조치안이 올라왔다. 새 조치안을 등록하고 다시 승인해야 한다", post_to=thread_ts, code="plan_changed")
         after = max(str(pa["message_ts"]), str(plan["confirm_ts"]), key=ts_key)
         cands, why = rules.approvals(msgs, after, str(key.get("workload", "")), self.cfg.approvers)
         if not cands:
@@ -497,25 +569,25 @@ class Service:
         try:
             got = self.d.store.get(skey)
             if got is None:
-                return ["사건 상태가 없어졌다(해소됨)"], [], {}
+                return ["사건 상태가 없어졌다(해소됨)"], [], {"code": "state_changed"}
             s = decode(got[0])
             try:
                 self._still_same(s, inc, channel, thread_ts, act.action_id, pid, mts)
             except Abort as e:
-                return [f"승인 확인 뒤 사건 상태·조치안이 바뀌었다({e.reason})"], [], {}
+                return [f"승인 확인 뒤 사건 상태·조치안이 바뀌었다({e.reason})"], [], {"code": "state_changed"}
             infl = obj(obj(s, "approval_executor"), "inflight")
             if (infl.get("action_id"), infl.get("plan_id"), infl.get("approval_ts"), infl.get("claimed_at")) != \
                     (act.action_id, pid, approval_ts, claimed_at):
-                return ["실행 선점이 이 요청의 것이 아니다(다른 실행이 이어받았다)"], [], {}
+                return ["실행 선점이 이 요청의 것이 아니다(다른 실행이 이어받았다)"], [], {"code": "state_changed"}
             try:
                 fresh = self._thread_approvals(channel, thread_ts, s, inc, act)
             except Reject as e:
-                return [e.reason], [], {}
+                return [e.reason], [], {"code": e.code}
             if approval_ts not in {str(m.get("ts")) for m in fresh}:
-                return ["R2-1: 사용한 승인 메시지가 수정·삭제됐거나 더 이상 유효하지 않다"], [], {}
+                return ["R2-1: 사용한 승인 메시지가 수정·삭제됐거나 더 이상 유효하지 않다"], [], {"code": "approval_rejected"}
             return self._verify_live(s, act)
         except (Unavailable, SlackError, GitHubError, KubeError, Gone, ValueError) as e:
-            return [f"확인 조회 실패({mask.cut(mask.err(e), 160)}). 확인할 수 없으므로 실행하지 않는다"], [], {}
+            return [f"확인 조회 실패({mask.cut(mask.err(e), 160)}). 확인할 수 없으므로 실행하지 않는다"], [], {"code": "check_unavailable"}
 
     def _find_by_thread(self, channel: str, thread_ts: str) -> tuple[str, dict[str, Any]]:
         """색인으로 사건을 찾는다. 색인이 없으면(등록 중 색인 쓰기 실패 등) 열린 사건에서 찾고 색인을 다시 만든다."""
@@ -591,23 +663,23 @@ class Service:
             self._log("release_failed", error=mask.err(e))
 
     # ================= 실행 =================
-    def _pod_delete(self, act: actions.Action) -> Outcome:
+    def _pod_delete(self, act: actions.Action, trace: Trace) -> Outcome:
         name, uid = act.target["pod"], act.target["uid"]
         try:
-            r = self.d.kube.delete_pod(name, uid)
+            r = self.d.kube.delete_pod(name, uid, trace)
         except http.NotSent as e:
-            return Outcome("failed", f"삭제 요청을 보내지 못했다({e})")
+            return Outcome("failed", f"삭제 요청을 보내지 못했다({e})", "not_sent")
         except http.Uncertain as e:
             return self._confirm_pod(act, f"삭제 응답 없음({e})")
         if r.status in (200, 202):
-            return Outcome("executed", "Pod 삭제 요청 성공(UID 조건부)", pod_uid=uid)
+            return Outcome("executed", "Pod 삭제 요청 성공(UID 조건부)", "ok", pod_uid=uid)
         if r.status == 409:
-            return Outcome("external", "UID 가 달라 삭제되지 않았다(대상 Pod 가 이미 외부에서 교체됐다)")
+            return Outcome("external", "UID 가 달라 삭제되지 않았다(대상 Pod 가 이미 외부에서 교체됐다)", "target_replaced")
         if r.status == 404:
-            return Outcome("external", "삭제 요청 전에 Pod 가 없어졌다(외부 변경)")
+            return Outcome("external", "삭제 요청 전에 Pod 가 없어졌다(외부 변경)", "target_replaced")
         if r.status >= 500:
             return self._confirm_pod(act, f"삭제 응답 HTTP {r.status}")
-        return Outcome("failed", f"삭제 거부 HTTP {r.status}")
+        return Outcome("failed", f"삭제 거부 HTTP {r.status}", "api_rejected")
 
     def _confirm_pod(self, act: actions.Action, why: str) -> Outcome:
         """결과를 모를 때 읽기 조회로 관찰만 한다(다시 삭제하지 않는다). 결과는 확정하지 않는다(uncertain).
@@ -618,45 +690,48 @@ class Service:
         try:
             pod = self.d.kube.get_pod(act.target["pod"])
         except KubeError as e:
-            return Outcome("uncertain", f"{why}. 확인 조회도 실패({mask.cut(str(e), 120)})", pod_uid=act.target["uid"])
+            return Outcome("uncertain", f"{why}. 확인 조회도 실패({mask.cut(str(e), 120)})", "unknown", pod_uid=act.target["uid"])
         meta = (pod or {}).get("metadata") or {}
         if pod is None or meta.get("uid") != act.target["uid"] or meta.get("deletionTimestamp"):
-            return Outcome("uncertain", f"{why}. 조회 결과 Pod 가 삭제(교체)됐지만 Lambda 요청의 결과인지 외부 작업인지 확정할 수 없다",
+            return Outcome("uncertain", f"{why}. 조회 결과 Pod 가 삭제(교체)됐지만 Lambda 요청의 결과인지 외부 작업인지 확정할 수 없다", "unknown",
                            pod_uid=act.target["uid"])
-        return Outcome("uncertain", f"{why}. 조회 결과 Pod 가 아직 그대로다. 요청이 늦게 처리될 수 있어 실패로 확정하지 않는다",
+        return Outcome("uncertain", f"{why}. 조회 결과 Pod 가 아직 그대로다. 요청이 늦게 처리될 수 있어 실패로 확정하지 않는다", "unknown",
                        pod_uid=act.target["uid"])
 
-    def _pr_merge(self, act: actions.Action, user: str, link: str, main_sha: str) -> Outcome:
+    def _pr_merge(self, act: actions.Action, inc: str, user: str, link: str, main_sha: str, trace: Trace) -> Outcome:
         n, head = int(act.target["pr"]), act.target["head_sha"]
         gh = self.d.github
         desc = f"Slack 승인 {user} · 조치 {act.action_id[:12]}"
         try:
-            r = gh.set_status(head, "success", config.APPROVAL_CONTEXT, desc, link)
+            r = gh.set_status(head, "success", config.APPROVAL_CONTEXT, desc, link, trace)
+            if r.status >= 500:  # 서버 오류: 기록됐을 수도 있으므로 회수한다
+                return self._revoked(act, Outcome("failed", f"승인 상태 기록 실패 HTTP {r.status}(병합하지 않음)", "approval_status_failed"), trace)
             if r.status != 201:
-                return Outcome("failed", f"승인 상태 기록 실패 HTTP {r.status}(병합하지 않음)")
+                return Outcome("failed", f"승인 상태 기록 실패 HTTP {r.status}(병합하지 않음)", "approval_status_failed")
         except http.NotSent as e:
-            return Outcome("failed", f"승인 상태를 기록하지 못했다({e}). 병합하지 않음")
+            return Outcome("failed", f"승인 상태를 기록하지 못했다({e}). 병합하지 않음", "not_sent")
         except http.Uncertain:
             pass  # 기록됐는지 모른다. 아래 병합 직전 재확인에서 상태 목록을 읽어 확인한다
         why = self._premerge(act, main_sha)
         if why:
-            return self._revoked(act, Outcome("failed", f"병합 직전 재확인 실패: {why}. 병합하지 않았다"))
+            return self._revoked(act, Outcome("failed", f"병합 직전 재확인 실패: {why}. 병합하지 않았다", "precheck_failed"), trace)
         try:
-            r = gh.merge(n, head, f"IncidentOps 승인 병합: PR #{n}")
+            r = gh.merge(n, head, f"IncidentOps 승인 병합: {inc} PR #{n} (조치 {act.action_id[:12]})", trace)
         except http.NotSent as e:
-            return self._revoked(act, Outcome("failed", f"병합 요청을 보내지 못했다({e})"))
+            return self._revoked(act, Outcome("failed", f"병합 요청을 보내지 못했다({e})", "not_sent"), trace)
         except http.Uncertain as e:
-            return self._confirm_merge(act, f"병합 응답 없음({e})")
-        data = r.json() or {}
+            return self._confirm_merge(act, f"병합 응답 없음({e})", trace)
+        data = r.json()
+        data = data if isinstance(data, dict) else {}
         if r.status == 200 and data.get("merged") is True and isinstance(data.get("sha"), str):
-            out = Outcome("executed", "PR 병합 성공", merge_sha=data["sha"])
+            out = Outcome("executed", "PR 병합 성공", "ok", merge_sha=data["sha"])
             out.warnings += self._after_merge(n)
             return out
         if r.status >= 500:
-            return self._confirm_merge(act, f"병합 응답 HTTP {r.status}")
+            return self._confirm_merge(act, f"병합 응답 HTTP {r.status}", trace)
         if r.status == 409:
-            return self._revoked(act, Outcome("external", "head 가 바뀌어 병합되지 않았다(외부에서 새 커밋)"))
-        return self._revoked(act, Outcome("failed", f"병합 거부 HTTP {r.status}(405 병합 불가 등)"))
+            return self._revoked(act, Outcome("external", "head 가 바뀌어 병합되지 않았다(외부에서 새 커밋)", "target_replaced"), trace)
+        return self._revoked(act, Outcome("failed", f"병합 거부 HTTP {r.status}(405 병합 불가 등)", "api_rejected"), trace)
 
     def _premerge(self, act: actions.Action, main_sha: str) -> str:
         """병합 요청 직전 재확인. 빈 문자열이면 통과. PR·main·승인 상태 중 하나라도 검증 때와 다르면 병합하지 않는다."""
@@ -679,7 +754,7 @@ class Service:
             return f"확인 조회 실패({mask.cut(str(e), 120)})"
         return ""
 
-    def _confirm_merge(self, act: actions.Action, why: str) -> Outcome:
+    def _confirm_merge(self, act: actions.Action, why: str, trace: Trace) -> Outcome:
         """결과를 모를 때 PR 을 읽어 관찰한다(다시 병합하지 않는다).
 
         - 병합됨 + 병합 주체가 이 App + head 가 조치안 SHA: Lambda 가 병합한 것으로 확정(executed)
@@ -689,31 +764,32 @@ class Service:
         try:
             pr = self.d.github.pull(int(act.target["pr"]))
         except GitHubError as e:
-            return self._revoked(act, Outcome("uncertain", f"{why}. 확인 조회도 실패({mask.cut(str(e), 120)})"))
+            return self._revoked(act, Outcome("uncertain", f"{why}. 확인 조회도 실패({mask.cut(str(e), 120)})", "unknown"), trace)
         if pr.get("merged") is True:
             sha = pr.get("merge_commit_sha") if isinstance(pr.get("merge_commit_sha"), str) else ""
             try:
                 login = self.d.github.app_login()
             except GitHubError:
-                return Outcome("uncertain", f"{why}. PR 이 병합됐지만 병합 주체를 확인하지 못했다", merge_sha=sha)
+                return Outcome("uncertain", f"{why}. PR 이 병합됐지만 병합 주체를 확인하지 못했다", "unknown", merge_sha=sha)
             by = str((pr.get("merged_by") or {}).get("login") or "")
             if by == login and (pr.get("head") or {}).get("sha") == act.target["head_sha"] and sha:
-                out = Outcome("executed", f"{why}. 확인 조회 결과 이 App 이 병합했다", merge_sha=sha)
+                out = Outcome("executed", f"{why}. 확인 조회 결과 이 App 이 병합했다", "ok", merge_sha=sha)
                 if (pr.get("base") or {}).get("ref") != config.BASE_BRANCH:
                     out.warnings.append("병합된 PR 의 base 가 main 이 아니다. 즉시 확인 필요")
                 return out
-            return Outcome("external", f"{why}. PR 이 다른 주체({mask.cut(by, 60) or '알 수 없음'})에 의해 병합됐다", merge_sha=sha)
-        return self._revoked(act, Outcome("uncertain", f"{why}. 아직 병합되지 않았다. 요청이 늦게 처리될 수 있어 실패로 확정하지 않는다"))
+            return Outcome("external", f"{why}. PR 이 다른 주체({mask.cut(by, 60) or '알 수 없음'})에 의해 병합됐다", "target_replaced", merge_sha=sha)
+        return self._revoked(act, Outcome("uncertain", f"{why}. 아직 병합되지 않았다. 요청이 늦게 처리될 수 있어 실패로 확정하지 않는다", "unknown"), trace)
 
-    def _revoked(self, act: actions.Action, out: Outcome) -> Outcome:
+    def _revoked(self, act: actions.Action, out: Outcome, trace: Trace) -> Outcome:
         """병합하지 못했거나 결과를 모를 때 승인 상태(success)를 failure 로 덮어 다른 주체가 그 상태로 병합하지 못하게 한다."""
         try:
             r = self.d.github.set_status(act.target["head_sha"], "failure", config.APPROVAL_CONTEXT,
-                                         "승인 소비됨: 병합하지 않음(다시 승인 필요)", None)
+                                         "승인 소비됨: 병합하지 않음(다시 승인 필요)", None, trace)
             if r.status == 201:
                 return out
         except http.TransportError:
             pass
+        self._log("approval_revoke_failed", action=act.action_id[:12])
         out.warnings.append("승인 상태(success)를 회수하지 못했다. GitHub 에서 incidentops/approval 상태를 확인해야 한다")
         return out
 
@@ -729,16 +805,13 @@ class Service:
     # ================= 기록 =================
     def _finish(self, channel: str, thread_ts: str, skey: str, inc: str, rec: dict[str, Any], etag: str | None) -> dict[str, Any]:
         aid = rec["action_id"]
-        saved = True
-        try:
-            if etag:
-                self.d.store.put(action_key(inc, aid), _json(rec), if_match=etag)
-        except (Precondition, Unavailable) as e:
-            saved = False
-            self._log("record_save_failed", action=aid[:12], error=mask.err(e))
+        saved, why = audit.save_result(self.d.store, action_key(inc, aid), rec, etag or "", self.d.sleep)
+        if not saved:
+            self._log("record_save_failed", action=aid[:12], error=why)
         state_ok = self._apply_last(skey, inc, rec)
-        self._log("finished", incident=inc, action=aid[:12], status=rec["status"], record=saved, state=state_ok)
-        head = {"executed": "[복구 실행 완료]", "failed": "[복구 실행 실패]", "external": "[복구 대상 외부 변경]",
+        self._log("finished", incident=inc, action=aid[:12], status=rec["status"], code=rec.get("result_code"), record=saved, state=state_ok,
+                  calls=audit.summary(rec.get("api_calls")))
+        head = {"executed": "[조치 실행 성공]", "failed": "[복구 실행 실패]", "external": "[복구 대상 외부 변경]",
                 "uncertain": "[복구 실행 결과 확인 필요]"}[rec["status"]]
         lines = [f"{head} {inc} · {'Pod 삭제' if rec['kind'] == 'pod_delete' else 'Config PR 병합'} · 조치 {aid[:12]}",
                  f"- 결과: {mask.cut(rec['detail'], 300)}",
@@ -746,6 +819,8 @@ class Service:
         if rec.get("merge_sha"):
             lines.append(f"- merge SHA: {rec['merge_sha'][:12]} · Argo 앱: {rec.get('argo_app')}")
         lines += [f"- 주의: {w}" for w in rec.get("warnings") or []]
+        if rec["status"] == "executed":
+            lines.append("- 요청한 조치가 실행됐다는 뜻이다. 장애가 복구됐는지는 아직 확인 전이며, Collector 가 확인한 뒤 이 스레드에 알린다.")
         if rec["status"] == "uncertain":
             lines.append("- 자동으로 다시 실행하지 않는다. 실제 상태를 확인한 뒤 필요하면 새 조치안으로 다시 승인받는다.")
         if rec["status"] == "external":
@@ -779,7 +854,9 @@ class Service:
             if obj(ax, "inflight").get("action_id") == aid:
                 ax["inflight"] = None
                 changed = True
-            last = {"action_id": aid, "plan_id": rec["plan_id"], "status": rec["status"], "approval_ts": rec["approval"]["ts"]}
+            # 실행 기록 저장이 실패해도 나중에 복구할 수 있도록 감사 정보를 L5 전용 영역에 함께 남긴다(Go 가 그대로 보존한다)
+            last = {"action_id": aid, "plan_id": rec["plan_id"], "status": rec["status"], "approval_ts": rec["approval"]["ts"],
+                    **{k: rec[k] for k in ("result_code", "finished_at", "started_at", "api_calls", "approval_status") if k in rec}}
             if ax.get("last") != last:
                 ax["last"] = last
                 changed = True
@@ -806,14 +883,22 @@ class Service:
                 raise Reject("같은 조치를 실행하는 중이다", retry=True)
             act = actions.Action(str(rec.get("kind")), {k: str(v) for k, v in (rec.get("target") or {}).items()}, aid)
             known = self._recorded_result(skey, aid)
+            trace = Trace(self.ex, self.d.now)  # 이 요청이 하는 일(승인 상태 회수)만 적는다. 이전 실행의 요청은 추측하지 않는다
             if known is not None:
                 # 실행 결과는 상태(approval_executor.last)에 남았고 실행 기록 갱신만 실패했다: 다시 조회하지 않고 그 결과로 맞춘다
-                out = Outcome(known["status"], "실행 기록 복구: 사건 상태에 남은 결과를 옮겼다", merge_sha=str(known.get("merge_sha") or ""),
+                out = Outcome(known["status"], "실행 기록 복구: 사건 상태에 남은 결과를 옮겼다", str(known.get("result_code") or "unknown"), merge_sha=str(known.get("merge_sha") or ""),
                               pod_uid=str(known.get("pod_uid") or ""))
             else:
                 why = "이전 실행이 결과를 기록하기 전에 중단됐다"
-                out = self._confirm_pod(act, why) if act.kind == "pod_delete" else self._confirm_merge(act, why)
-            rec.update({"status": out.status, "detail": out.detail, "finished_at": timeutil.iso(self.d.now()),
+                out = self._confirm_pod(act, why) if act.kind == "pod_delete" else self._confirm_merge(act, why, trace)
+            at = timeutil.iso(self.d.now())
+            rec.update({k: known[k] for k in ("started_at", "approval_status") if known and known.get(k)})
+            if known is None and act.kind == "pr_merge":
+                rec["approval_status"] = {**audit.approval_status(trace.calls), "recorded": "unknown"}
+            rec.update({"status": out.status, "detail": out.detail, "finished_at": (known or {}).get("finished_at") or at,
+                        "result_code": out.code, "api_calls": (known or {}).get("api_calls"),
+                        "repair": {"request_id": self.ex.request_id, "at": at, "source": "state" if known else "read_check",
+                                   "api_calls": trace.calls},
                         "merge_sha": out.merge_sha, "pod_uid": out.pod_uid, "argo_app": act.target.get("argo_app", ""),
                         "warnings": out.warnings, "repaired": True})
             return self._finish(channel, thread_ts, skey, inc, rec, got[1])
@@ -823,7 +908,7 @@ class Service:
         return {"result": "previous", "incident_id": inc, "action_id": aid, "status": rec.get("status")}
 
     def _recorded_result(self, skey: str, aid: str) -> dict[str, Any] | None:
-        """상태에 이 조치의 최종 결과가 남아 있으면 {status, merge_sha, pod_uid}."""
+        """상태에 이 조치의 최종 결과가 남아 있으면 {status, 감사 정보, merge_sha, pod_uid}."""
         try:
             got = self.d.store.get(skey)
             st = decode(got[0]) if got else {}
@@ -832,7 +917,7 @@ class Service:
         last, la = obj(obj(st, "approval_executor"), "last"), obj(st, "last_action")
         if last.get("action_id") != aid or last.get("status") not in ("executed", "failed", "external", "uncertain"):
             return None
-        return {"status": last["status"], **({k: la.get(k) for k in ("merge_sha", "pod_uid")} if la.get("action_id") == aid else {})}
+        return {**{k: last.get(k) for k in ("status", "result_code", "finished_at", "started_at", "api_calls", "approval_status")}, **({k: la.get(k) for k in ("merge_sha", "pod_uid")} if la.get("action_id") == aid else {})}
 
     # ================= 공통 =================
     def _reply(self, channel: str, thread_ts: str, text: str) -> None:
@@ -841,5 +926,8 @@ class Service:
         except SlackError as e:
             self._log("slack_post_failed", error=mask.err(e))
 
-    def _log(self, event: str, **kw: Any) -> None:
-        log.info(json.dumps({"event": event, **{k: mask.value(v) for k, v in kw.items()}}, ensure_ascii=False))
+    def _log(self, event: str, calls: list[dict[str, Any]] | None = None, **kw: Any) -> None:
+        # request_id·api_calls 는 형식을 확인한 식별자뿐이라 마스킹하지 않는다(UUID 의 숫자 12자리가 계정 ID 로 가려지면 대조할 수 없다)
+        ids = {"request_id": self.ex.request_id} if self.ex.request_id else {}
+        extra = {"api_calls": calls} if event == "finished" else {}
+        log.info(json.dumps({"event": event, **ids, **{k: mask.value(v) for k, v in kw.items()}, **extra}, ensure_ascii=False))

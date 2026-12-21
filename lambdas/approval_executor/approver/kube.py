@@ -19,6 +19,7 @@ import urllib.parse
 from typing import Any, Callable
 
 from . import config, http
+from .audit import Trace
 
 TOKEN_TTL = 600.0
 
@@ -38,6 +39,12 @@ def eks_token(credentials: Any, cluster: str, region: str) -> str:
     return "k8s-aws-v1." + base64.urlsafe_b64encode(signed.encode("utf-8")).decode("ascii").rstrip("=")
 
 
+def delete_call(name: str, uid: str) -> dict[str, Any]:
+    """Pod 삭제 요청의 기록 항목. 실제 요청도 이 path 를 그대로 쓴다."""
+    return {"system": "kubernetes", "operation": "pod_delete", "method": "DELETE",
+            "path": f"/api/v1/namespaces/{config.TARGET_NAMESPACE}/pods/{urllib.parse.quote(name, safe='')}", "condition": {"uid": uid}}
+
+
 class Client:
     def __init__(self, endpoint: str, ca_pem: str, token: Callable[[], str], timeout: float = 10.0,
                  clock: Callable[[], float] = time.monotonic, context: ssl.SSLContext | None = None) -> None:
@@ -51,7 +58,10 @@ class Client:
 
     def _headers(self) -> dict[str, str]:
         if self._token is None or self._clock() - self._token_at > TOKEN_TTL:
-            self._token, self._token_at = self._token_fn(), self._clock()
+            try:
+                self._token, self._token_at = self._token_fn(), self._clock()
+            except Exception as e:  # noqa: BLE001 - 자격 증명 오류. 원인 문자열은 남기지 않는다
+                raise KubeError(f"EKS 토큰 생성 실패({type(e).__name__})") from None
         return {"Authorization": "Bearer " + self._token, "Accept": "application/json"}
 
     def _call(self, method: str, path: str, body: Any = None) -> http.Response:
@@ -89,11 +99,24 @@ class Client:
             raise KubeError("Pod 가 너무 많다(목록이 잘렸다)")
         return [p for p in data["items"] if isinstance(p, dict)]
 
-    def delete_pod(self, name: str, uid: str) -> http.Response:
-        """UID 가 다르면 API 서버가 409 Conflict 로 거부한다 [확인: DeleteOptions.preconditions]. 자동 재시도 없음."""
+    def delete_pod(self, name: str, uid: str, trace: Trace) -> http.Response:
+        """UID 가 다르면 API 서버가 409 Conflict 로 거부한다 [확인: DeleteOptions.preconditions]. 자동 재시도 없음.
+
+        User-Agent 에 Lambda 요청 ID 를 넣는다: 응답을 받지 못해도 EKS Audit Log 에서 이 요청을 찾을 수 있게 한다.
+        """
         body = {"kind": "DeleteOptions", "apiVersion": "v1", "preconditions": {"uid": uid}}
-        return self._call("DELETE", f"/api/v1/namespaces/{config.TARGET_NAMESPACE}/pods/{urllib.parse.quote(name, safe='')}",
-                          body=body)
+        call = delete_call(name, uid)
+
+        def send() -> http.Response:
+            try:
+                headers = self._headers()
+            except KubeError as e:
+                raise http.NotSent(str(e)) from None  # 인증 준비 실패: 삭제 요청은 나가지 않았다
+            headers["User-Agent"] = "incidentops-approver" + (f"/{trace.executor.request_id}" if trace.executor.request_id else "")
+            return http.call(call["method"], self._endpoint + call["path"], headers=headers, body=body, timeout=self._timeout,
+                             context=self._ctx)
+
+        return trace.send(call, send)
 
     def alerts(self, matchers: dict[str, str]) -> list[dict[str, Any]]:
         """Alertmanager GET /api/v2/alerts. 요청 대상(네임스페이스·서비스·경로)은 고정값만 쓴다."""

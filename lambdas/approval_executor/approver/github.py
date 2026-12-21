@@ -16,6 +16,7 @@ import urllib.parse
 from typing import Any, Callable
 
 from . import http, timeutil
+from .audit import Trace
 
 API = "https://api.github.com"
 FILES_PER_PAGE = 100
@@ -58,6 +59,18 @@ def app_secret(client: Any, secret_id: str) -> dict[str, str]:
     return {"app_id": app_id, "installation_id": inst, "private_key": key}
 
 
+def status_call(repo: str, sha: str, state: str) -> dict[str, Any]:
+    """승인 상태 기록(success)·회수(failure) 요청의 기록 항목. 실제 요청도 이 path 를 그대로 쓴다."""
+    return {"system": "github", "operation": "approval_status" if state == "success" else "approval_revoke", "method": "POST",
+            "path": f"/repos/{repo}/statuses/{sha}", "condition": {"state": state}}
+
+
+def merge_call(repo: str, number: int, sha: str) -> dict[str, Any]:
+    """병합 요청의 기록 항목. condition.sha 는 요청에 넣은 승인된 head SHA 다."""
+    return {"system": "github", "operation": "pr_merge", "method": "PUT", "path": f"/repos/{repo}/pulls/{number}/merge",
+            "condition": {"sha": sha}}
+
+
 class Client:
     def __init__(self, repo: str, secret: Callable[[], dict[str, str]], timeout: float = 15.0,
                  clock: Callable[[], float] = time.time, api: str = API) -> None:
@@ -71,13 +84,22 @@ class Client:
         self._login: str | None = None
 
     # ---- 인증 ----
+    def _app(self) -> tuple[str, str]:
+        """(App JWT, installation ID). 비밀 조회·키 해석 실패는 GitHubError 로 바꾼다(원인 문자열은 남기지 않는다)."""
+        try:
+            s = self._secret_fn()
+            return app_jwt(s["app_id"], s["private_key"], self._clock()), s["installation_id"]
+        except GitHubError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise GitHubError(f"GitHub App 인증 준비 실패({type(e).__name__})") from None
+
     def _auth(self) -> dict[str, str]:
         if self._token is None or self._clock() > self._token_until:
-            s = self._secret_fn()
-            jwt = app_jwt(s["app_id"], s["private_key"], self._clock())
+            jwt, inst = self._app()
             body = {"repositories": [self.repo.split("/", 1)[1]], "permissions": TOKEN_PERMISSIONS}
             try:
-                r = http.call("POST", f"{self._api}/app/installations/{s['installation_id']}/access_tokens",
+                r = http.call("POST", f"{self._api}/app/installations/{inst}/access_tokens",
                               headers=self._base({"Authorization": "Bearer " + jwt}), body=body, timeout=self._timeout)
             except http.TransportError as e:
                 raise GitHubError(f"installation token: {e}") from None
@@ -110,10 +132,9 @@ class Client:
     def app_login(self) -> str:
         """이 App 이 만든 상태·병합의 작성자 login("<slug>[bot]"). GET /app(App JWT)으로 한 번만 읽는다."""
         if self._login is None:
-            s = self._secret_fn()
+            jwt, _ = self._app()
             try:
-                r = http.call("GET", f"{self._api}/app", headers=self._base(
-                    {"Authorization": "Bearer " + app_jwt(s["app_id"], s["private_key"], self._clock())}), timeout=self._timeout)
+                r = http.call("GET", f"{self._api}/app", headers=self._base({"Authorization": "Bearer " + jwt}), timeout=self._timeout)
             except http.TransportError as e:
                 raise GitHubError(f"GET /app: {e}") from None
             data = r.json()
@@ -188,15 +209,24 @@ class Client:
         return [x for x in data if isinstance(x, dict)]
 
     # ---- 변경(자동 재시도 없음. TransportError 를 호출자에게 그대로 넘긴다) ----
-    def set_status(self, sha: str, state: str, context: str, description: str, target_url: str | None) -> http.Response:
+    def _change(self, call: dict[str, Any], body: dict[str, Any], trace: Trace) -> http.Response:
+        def send() -> http.Response:
+            try:
+                headers = self._auth()
+            except GitHubError as e:
+                raise http.NotSent(str(e)) from None  # 인증 준비 실패: 변경 요청은 나가지 않았다
+            return http.call(call["method"], self._api + call["path"], headers=headers, body=body, timeout=self._timeout)
+
+        return trace.send(call, send)
+
+    def set_status(self, sha: str, state: str, context: str, description: str, target_url: str | None,
+                   trace: Trace) -> http.Response:
         body: dict[str, Any] = {"state": state, "context": context, "description": description[:140]}
         if target_url:
             body["target_url"] = target_url
-        return http.call("POST", f"{self._api}/repos/{self.repo}/statuses/{sha}", headers=self._auth(), body=body,
-                         timeout=self._timeout)
+        return self._change(status_call(self.repo, sha, state), body, trace)
 
-    def merge(self, number: int, sha: str, title: str) -> http.Response:
+    def merge(self, number: int, sha: str, title: str, trace: Trace) -> http.Response:
         # sha: head 가 이 값과 다르면 GitHub 가 409 로 거부한다 [확인]
         body = {"sha": sha, "merge_method": "merge", "commit_title": title[:200]}
-        return http.call("PUT", f"{self._api}/repos/{self.repo}/pulls/{number}/merge", headers=self._auth(), body=body,
-                         timeout=self._timeout)
+        return self._change(merge_call(self.repo, number, sha), body, trace)

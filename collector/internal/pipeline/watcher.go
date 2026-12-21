@@ -69,6 +69,7 @@ func (w *Watcher) Tick(ctx context.Context) (int, error) {
 		}
 		st = w.timeouts(ctx, key, st)
 		st = w.recovery(ctx, key, st)
+		st = w.Mgr.PersistRecovery(ctx, key, st)
 		if st.HasPendingWork() && w.Queue.Submit(Job{key, st.IncidentID}) {
 			resumed++
 		}
@@ -77,7 +78,7 @@ func (w *Watcher) Tick(ctx context.Context) (int, error) {
 }
 
 // flag 는 알림을 한 번만 추가한다(notices[id] 로 중복 방지). 갱신된 상태를 돌려준다.
-func (w *Watcher) flag(ctx context.Context, key string, st *incident.State, id, kind, detail string, extra func(*incident.State)) *incident.State {
+func (w *Watcher) flag(ctx context.Context, key string, st *incident.State, id, kind, detail string) *incident.State {
 	now := w.now()
 	s, err := w.Mgr.Mutate(ctx, key, st.IncidentID, func(s *incident.State) bool {
 		if s.Notices == nil {
@@ -89,9 +90,6 @@ func (w *Watcher) flag(ctx context.Context, key string, st *incident.State, id, 
 		s.Notices[id] = incident.ISO(now)
 		if kind != "" {
 			s.AddNotice(incident.Notice{ID: id, Kind: kind, Detail: mask.Cut(detail, 300)})
-		}
-		if extra != nil {
-			extra(s)
 		}
 		return true
 	})
@@ -117,17 +115,17 @@ func (w *Watcher) timeouts(ctx context.Context, key string, st *incident.State) 
 	inv := st.Investigation
 	if inv != nil && inv.Status == opsagent.StatusSent && st.TaskID == nil && st.Notices["no_task"] == "" &&
 		now.Sub(inv.FinishedAt.Time) > dflt(w.NoTaskAfter, 10*time.Minute) {
-		st = w.flag(ctx, key, st, "no_task", "no_task", "", nil)
+		st = w.flag(ctx, key, st, "no_task", "no_task", "")
 	}
 	if ie := st.InvestigationEvent; ie != nil && st.TaskID != nil && !incident.IsInvestigationFinal(ie.Status) &&
 		st.Notices["investigation_timeout"] == "" && now.Sub(ie.At.Time) > dflt(w.InvestigationTimeout, 60*time.Minute) {
 		st = w.flag(ctx, key, st, "investigation_timeout", "investigation_timeout",
-			fmt.Sprintf("마지막 이벤트 %s(%s)", ie.Status, incident.ISO(ie.At.Time)), nil)
+			fmt.Sprintf("마지막 이벤트 %s(%s)", ie.Status, incident.ISO(ie.At.Time)))
 	}
 	if r := st.Report; r != nil && r.Status == "requested" && now.Sub(r.RequestedAt.Time) > dflt(w.ReportTimeout, 30*time.Minute) {
 		id := "report_timeout-" + r.RequestID
 		if st.Notices[id] == "" {
-			st = w.flag(ctx, key, st, id, "report_timeout", "요청 시각 "+incident.ISO(r.RequestedAt.Time), nil)
+			st = w.flag(ctx, key, st, id, "report_timeout", "요청 시각 "+incident.ISO(r.RequestedAt.Time))
 		}
 	}
 	return st
@@ -159,25 +157,36 @@ func (w *Watcher) recovery(ctx context.Context, key string, st *incident.State) 
 	if len(short) > 12 {
 		short = short[:12]
 	}
-	notice := func(kind, detail string) *incident.State {
+	// commit 은 판정(rc)을 상태에 쓰고, kind 가 있으면 알림을 같은 쓰기로 한 번만 추가한다.
+	// 조회하는 동안 다른 Collector 가 판정을 바꿨거나 재발·해소로 상태가 달라졌으면 쓰지 않는다(오래된 값으로 최신·최종 판정을 덮지 않는다).
+	// 그때는 다음 감시 루프가 새 상태로 다시 판단한다.
+	commit := func(kind, detail string) *incident.State {
 		rc.Detail = mask.Cut(detail, 300)
-		next := *rc
-		return w.flag(ctx, key, st, "recovery-"+short+"-"+kind, kind, detail, func(s *incident.State) { s.RecoveryCheck = &next })
-	}
-	save := func() *incident.State {
-		next := *rc
+		next, id := *rc, "recovery-"+short+"-"+kind
 		s, err := w.Mgr.Mutate(ctx, key, st.IncidentID, func(s *incident.State) bool {
-			if s.LastAction == nil || s.LastAction.ActionID != next.ActionID {
+			if s.LastAction == nil || s.LastAction.ActionID != next.ActionID || !sameCheck(s.RecoveryCheck, st.RecoveryCheck) ||
+				s.Status != st.Status || s.ReopenCount != st.ReopenCount {
 				return false
 			}
-			s.RecoveryCheck = &next
+			s.SetRecoveryCheck(next)
+			if kind != "" && s.Notices[id] == "" {
+				if s.Notices == nil {
+					s.Notices = map[string]string{}
+				}
+				s.Notices[id] = incident.ISO(now)
+				s.AddNotice(incident.Notice{ID: id, Kind: kind, Detail: rc.Detail})
+			}
 			return true
 		})
 		if err != nil || s == nil {
+			if err != nil {
+				w.log().Warn("복구 확인 결과 저장 실패", "incident_id", st.IncidentID, "err", mask.Err(err))
+			}
 			return st
 		}
 		return s
 	}
+	save := func() *incident.State { return commit("", rc.Detail) }
 
 	if la.Occurrence != st.ReopenCount {
 		rc.Status, rc.Detail = incident.RecoverySuperseded, "복구 실행 뒤 같은 사건이 재발했다(이전 발생의 복구 결과로 판단하지 않는다)"
@@ -199,7 +208,7 @@ func (w *Watcher) recovery(ctx context.Context, key string, st *incident.State) 
 			}
 		case errors.Is(err, evidence.ErrUncertain):
 			rc.Status = incident.RecoveryUnconfirmed
-			return notice("recovery_unconfirmed", "변경 적용 확인 불가("+la.Kind+"): "+mask.Err(err))
+			return commit("recovery_unconfirmed", "변경 적용 확인 불가("+la.Kind+"): "+mask.Err(err))
 		case now.Sub(la.ExecutedAt.Time) > dflt(w.ApplyDeadline, 30*time.Minute):
 			if err != nil {
 				detail = "적용 여부 조회 실패: " + mask.Err(err)
@@ -208,7 +217,7 @@ func (w *Watcher) recovery(ctx context.Context, key string, st *incident.State) 
 			if resolved {
 				detail = "resolved 를 받았지만 " + detail
 			}
-			return notice("recovery_unconfirmed", "변경 적용 확인 안 됨("+la.Kind+"): "+detail)
+			return commit("recovery_unconfirmed", "변경 적용 확인 안 됨("+la.Kind+"): "+detail)
 		default:
 			return st // 아직 진행 중: 다음 감시 루프에서 다시 본다
 		}
@@ -221,12 +230,13 @@ func (w *Watcher) recovery(ctx context.Context, key string, st *incident.State) 
 		switch {
 		case err != nil:
 			rc.Status = incident.RecoveryUnconfirmed
-			return notice("recovery_unconfirmed", "resolved 를 받았지만 Prometheus 확인 불가: "+mask.Err(err))
+			return commit("recovery_unconfirmed", "resolved 를 받았지만 Prometheus 확인 불가: "+mask.Err(err))
 		case firing:
 			return st // resolved 직후 다시 참이 됐다: 재발(reopen)로 처리되거나 다음 루프에서 다시 본다
 		}
-		rc.Status, rc.Detail = incident.RecoveryResolved, "적용 확인, resolved 수신, 알림 조건 거짓 확인"
-		return save()
+		rc.Status = incident.RecoveryResolved
+		return commit("recovery_confirmed", fmt.Sprintf("적용 확인 %s, resolved 수신, 알림 조건 거짓 확인 %s (조치 %s, %s)",
+			incident.ISO(rc.AppliedAt.Time), incident.ISO(now), short, la.Kind))
 	}
 
 	switch rc.Status {
@@ -243,13 +253,13 @@ func (w *Watcher) recovery(ctx context.Context, key string, st *incident.State) 
 		switch {
 		case err != nil:
 			rc.Status = incident.RecoveryUnconfirmed
-			return notice("recovery_unconfirmed", "알림 상태 조회 실패: "+mask.Err(err))
+			return commit("recovery_unconfirmed", "알림 상태 조회 실패: "+mask.Err(err))
 		case firing && rc.Status == incident.RecoveryApplied:
 			rc.Status, rc.Detail = incident.RecoveryStillFiring, "적용 후 첫 확인에서 알림 조건 유지(지표 창 때문일 수 있어 다시 확인)"
 			return save()
 		case firing:
 			rc.Status = incident.RecoveryPersist
-			return notice("recovery_persist", fmt.Sprintf("적용 %s 이후 %s 동안 알림 조건 유지", incident.ISO(rc.AppliedAt.Time), now.Sub(rc.AppliedAt.Time).Round(time.Minute)))
+			return commit("recovery_persist", fmt.Sprintf("적용 %s 이후 %s 동안 알림 조건 유지", incident.ISO(rc.AppliedAt.Time), now.Sub(rc.AppliedAt.Time).Round(time.Minute)))
 		default:
 			rc.Status, rc.Detail = incident.RecoveryCleared, "알림 조건 해소, resolved 전달 대기"
 			return save()
@@ -257,10 +267,18 @@ func (w *Watcher) recovery(ctx context.Context, key string, st *incident.State) 
 	case incident.RecoveryCleared:
 		if now.Sub(rc.CheckedAt.Time) > after {
 			rc.Status = incident.RecoveryUnconfirmed
-			return notice("recovery_unconfirmed", "알림 조건은 풀렸지만 Alertmanager resolved 가 오지 않았다")
+			return commit("recovery_unconfirmed", "알림 조건은 풀렸지만 Alertmanager resolved 가 오지 않았다")
 		}
 	}
 	return st
+}
+
+// sameCheck 는 두 확인 상태가 같은 조치의 같은 판정인가다.
+func sameCheck(a, b *incident.RecoveryCheck) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.ActionID == b.ActionID && a.Status == b.Status
 }
 
 // Run 은 ctx 가 끝날 때까지 주기적으로 Tick 한다. 시작 직후 한 번 실행한다(재시작 복구).

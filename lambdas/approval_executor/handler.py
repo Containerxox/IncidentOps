@@ -12,7 +12,7 @@ from typing import Any
 
 import boto3
 
-from approver import github, kube, slack
+from approver import audit, github, kube, slack
 from approver.config import Config
 from approver.service import Deps, Service
 from approver.store import S3Store
@@ -41,4 +41,4 @@ def lambda_handler(event: Any, context: Any) -> dict[str, Any]:
     global _service
     if _service is None:
         _service = build(Config.from_env())
-    return _service.handle(event)
+    return _service.handle(event, audit.Executor.of(context))

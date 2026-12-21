@@ -82,7 +82,7 @@ type Notice struct {
 
 // infoNotices 는 정보성 알림이다. 정식 스레드가 생길 때까지 기다린다(이 알림만으로 스레드를 만들지 않는다).
 // 그 밖의 종류(모르는 종류 포함)는 자동화 예외로 보고 스레드가 없으면 Collector 가 예외 스레드를 만든다.
-var infoNotices = map[string]bool{"resolved": true, "reopened": true}
+var infoNotices = map[string]bool{"resolved": true, "reopened": true, "recovery_confirmed": true}
 
 // IsInfoNotice 는 정보성 알림인가.
 func IsInfoNotice(kind string) bool { return infoNotices[kind] }
@@ -175,6 +175,7 @@ type RecoveryCheck struct {
 	AppliedAt Timestamp `json:"applied_at"`
 	CheckedAt Timestamp `json:"checked_at"`
 	Detail    string    `json:"detail,omitempty"`
+	Recorded  bool      `json:"recorded,omitempty"` // 이 결과를 사건 폴더(recovery/)에 저장했다
 }
 
 // Final 은 더 확인하지 않는 상태인가.
@@ -239,6 +240,9 @@ type State struct {
 	PendingAction      *PendingAction      `json:"pending_action"`      // L5
 	LastAction         *LastAction         `json:"last_action"`         // L5
 	RecoveryCheck      *RecoveryCheck      `json:"recovery_check"`      // Collector
+
+	// UnsavedRecoveries 는 이전 사건의 복구 확인 결과 중 사건 폴더에 아직 저장하지 못한 것이다. 감시 루프가 저장한 뒤 지운다.
+	UnsavedRecoveries []RecoveryRecord `json:"unsaved_recoveries,omitempty"`
 
 	// Extra 는 이 구조체가 모르는 필드(L4 Lambda 가 추가한 값)다. 읽고 다시 쓸 때 잃어버리지 않도록 보존한다.
 	Extra map[string]json.RawMessage `json:"-"`

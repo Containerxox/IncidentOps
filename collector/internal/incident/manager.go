@@ -187,6 +187,10 @@ func (m *Manager) applyKey(ctx context.Context, k Key, alerts []Alert) (*Event, 
 			cond := store.Cond{IfNoneMatch: true}
 			if cur != nil { // 쿨다운이 지난 해소 사건을 새 사건으로 바꾼다. 이전 INC 증거는 incidents/ 에 남는다
 				next.PreviousIncidentID = cur.IncidentID
+				var dropped int
+				if next.UnsavedRecoveries, dropped = cur.carryRecoveries(); dropped > 0 {
+					m.log().Warn("저장하지 못한 복구 확인 기록이 한도를 넘어 오래된 것을 버린다", "incident_id", id, "dropped", dropped)
+				}
 				cond = store.Cond{IfMatch: etag}
 			}
 			err = m.put(ctx, k.StateKey(), next, cond)

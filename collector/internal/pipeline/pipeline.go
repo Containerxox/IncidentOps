@@ -61,6 +61,7 @@ var NoticeText = map[string]string{
 	// Collector 감시 루프
 	"investigation_timeout": "조사 결과 대기 시간 초과: 조사가 연결됐지만 정해진 시간 안에 완료·실패 이벤트가 오지 않았다. Ops Agent 콘솔에서 조사 상태를 확인한다.",
 	"report_timeout":        "Kiro 보고서 미게시: Kiro Crew 실행을 요청했지만 정해진 시간 안에 최초 보고서가 등록되지 않았다(Kiro 실행, PR 생성 또는 Slack 게시 실패). Kiro EC2 상태와 로그를 확인하고 증거로 수동 대응한다.",
+	"recovery_confirmed":    "복구 확인 완료: 승인된 조치가 실제로 적용됐고 알림 조건이 해소된 것을 확인했다. 알림 조건 기준의 확인이며, 근본 원인이 해결됐다는 뜻은 아니다(임시 완화일 수 있다).",
 	"recovery_persist":      "복구 후 장애 지속 의심: 복구 적용 뒤 두 번 확인했지만 알림 조건이 계속 유지된다. 추가 조사가 필요하다.",
 	"recovery_unconfirmed":  "복구 결과 확인 필요: 복구 적용 또는 장애 해소를 확인하지 못했다(실패로 단정하지 않는다). Argo CD·롤아웃·알림 상태를 직접 확인한다.",
 	// 이벤트 처리 Lambda(L4)가 추가
