@@ -1,0 +1,18 @@
+[Unit]
+Description=IncidentOps: Kiro Crew gateway (AI 실행, 로컬 전용)
+# 차단 규칙이 없으면 gateway 를 시작하지 않는다
+Requires=incidentops-firewall.service
+After=incidentops-firewall.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=kiro
+Group=kiro
+WorkingDirectory=/home/kiro
+Environment=HOME=/home/kiro PATH=/home/kiro/.local/bin:/usr/local/bin:/usr/bin:/bin KIROCREW_SKIP_MODEL_DOWNLOAD=1
+ExecStart=/home/kiro/.local/bin/kirocrew gateway --headless --no-crons --no-tunnel
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

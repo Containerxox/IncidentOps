@@ -1,0 +1,7 @@
+#!/opt/incidentops/venv/bin/python -I
+import sys
+
+sys.path.insert(0, "/opt/incidentops")
+from iokiro.main import main  # noqa: E402
+
+sys.exit(main(sys.argv))

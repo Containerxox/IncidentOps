@@ -1,0 +1,12 @@
+[Unit]
+Description=IncidentOps: kiro 사용자의 인스턴스 역할 접근 차단
+Wants=network-pre.target
+Before=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/incidentops/bin/io-firewall
+
+[Install]
+WantedBy=multi-user.target

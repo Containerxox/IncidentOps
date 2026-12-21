@@ -1,0 +1,13 @@
+{
+  "region": "ap-northeast-2",
+  "bucket": "<증거 버킷 이름>",
+  "slack_channel": "<사건 채널 ID>",
+  "slack_token_secret": "<Kiro Slack 토큰 비밀 이름>",
+  "github_app_secret": "<Kiro GitHub App 비밀 이름>",
+  "github_repo": "Containerxox/Parking-guardian-config",
+  "approver_function": "<승인 실행 Lambda 이름>",
+  "eks_cluster": "<EKS 클러스터 이름>",
+  "eks_endpoint": "https://<EKS API 주소>",
+  "eks_ca_data": "<EKS 클러스터 CA(base64)>",
+  "config_pr_enabled": false
+}

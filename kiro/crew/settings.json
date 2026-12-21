@@ -1,0 +1,8 @@
+{
+  "agent.sandbox": "strict",
+  "agent.approval_mode": "interactive",
+  "agent.kas_bundle": false,
+  "memory.persistence_enabled": false,
+  "overnight_update": false,
+  "telemetry.enabled": false
+}

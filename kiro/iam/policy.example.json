@@ -1,0 +1,23 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadIncident",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": ["arn:aws:s3:::<증거 버킷>/state/open/*", "arn:aws:s3:::<증거 버킷>/incidents/*"]
+    },
+    {
+      "Sid": "CallApprovalExecutorOnly",
+      "Effect": "Allow",
+      "Action": "lambda:InvokeFunction",
+      "Resource": "arn:aws:lambda:ap-northeast-2:<계정 ID>:function:<승인 실행 Lambda 이름>"
+    },
+    {
+      "Sid": "ReadOwnSecrets",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": ["<Kiro Slack 토큰 비밀 ARN>", "<Kiro GitHub App 비밀 ARN>"]
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "name": "incidentops-reporter",
+  "description": "IncidentOps: 현재 사건 폴더를 읽고 보고서 초안을 JSON 답변으로만 낸다",
+  "prompt": "설치할 때 prompts/reporter.md 의 내용으로 바뀐다(bin/io-agent)",
+  "tools": ["read_file"],
+  "excludedTools": ["shell", "aws", "web", "subagent", "knowledge", "code", "write", "grep", "glob", "file_search", "grep_search", "list_directory"],
+  "mcpServers": {},
+  "includeMcpJson": false,
+  "resources": [],
+  "permissions": {
+    "rules": [
+      { "capability": "shell", "effect": "deny" },
+      { "capability": "mcp", "effect": "deny" },
+      { "capability": "web_fetch", "effect": "deny" },
+      { "capability": "web_search", "effect": "deny" },
+      { "capability": "subagent", "effect": "deny" },
+      { "capability": "skill", "effect": "deny" },
+      { "capability": "power", "effect": "deny" },
+      { "capability": "fs_write", "effect": "deny" },
+      { "capability": "fs_read", "effect": "deny", "match": ["**"], "exclude": ["/var/lib/iokiro/current/**"] }
+    ]
+  },
+  "hooks": {
+    "preToolUse": [{ "command": "/opt/incidentops/bin/io-hook" }],
+    "postToolUse": [{ "command": "/opt/incidentops/bin/io-hook" }]
+  }
+}

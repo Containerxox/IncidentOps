@@ -1,0 +1,16 @@
+[Unit]
+Description=IncidentOps: 승인 전달(한 번 확인)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=iokiro
+Group=iokiro
+ExecStart=/opt/incidentops/bin/io-kiro approvals
+# L5 제한 시간(120초)과 Kiro 의 읽기 제한(150초)보다 길게 둔다. 도중에 끊기면 결과를 모르는 것으로 처리한다
+TimeoutStartSec=600
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/iokiro
+ProtectHome=yes
+PrivateTmp=yes

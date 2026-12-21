@@ -1,0 +1,8 @@
+#!/bin/sh
+# AI 가 실행되는 kiro 사용자가 인스턴스 역할(IMDS)에 접근하지 못하게 막는다. 여러 번 실행해도 규칙은 하나다.
+set -eu
+block() {
+  "$1" -C OUTPUT -m owner --uid-owner kiro -d "$2" -j REJECT 2>/dev/null || "$1" -I OUTPUT -m owner --uid-owner kiro -d "$2" -j REJECT
+}
+block iptables 169.254.169.254/32
+block ip6tables fd00:ec2::254/128

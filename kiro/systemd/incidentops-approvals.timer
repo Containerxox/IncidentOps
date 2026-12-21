@@ -1,0 +1,10 @@
+[Unit]
+Description=IncidentOps: 1분마다 승인 확인
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
