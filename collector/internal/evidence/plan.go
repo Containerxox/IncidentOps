@@ -20,6 +20,7 @@ type Plan struct {
 	NodeJournal bool              // (I8 적용 뒤) Loki 노드 journal: kubelet, containerd, kernel
 	Instant     map[string]string // Prometheus instant 질의
 	Range       map[string]string // Prometheus range 질의
+	Throughput  string            // oom: Range 중 처리량 지표 이름. 빈 값이면 낼 수 있는 지표가 없다(frontend)
 	ArgoApps    []string          // 최근 변경을 볼 Argo CD Application
 	Notes       []string          // 수집 범위 설명(증거 notes 파일)
 }
@@ -77,6 +78,7 @@ func PlanFor(k incident.Key, targetNS string, o PlanOptions) Plan {
 		p.Instant["memory_limit"] = fmt.Sprintf(`max by (pod, container) (kube_pod_container_resource_limits{%s,resource="memory"})`, pod)
 		p.Range["memory_working_set"] = p.Instant["memory_working_set"]
 		p.Range["memory_limit"] = p.Instant["memory_limit"]
+		addThroughput(&p, wl, pod)
 	case "rollout-stalled":
 		d := depSel(ns, p.Deployments)
 		p.Instant["updated_replicas"] = fmt.Sprintf(`kube_deployment_status_replicas_updated{%s}`, d)
@@ -94,6 +96,26 @@ func PlanFor(k incident.Key, targetNS string, o PlanOptions) Plan {
 		addKedaQueries(p.Instant, fc)
 	}
 	return p
+}
+
+// addThroughput 은 oom 의 메모리 추이와 비교할 처리량이다(정상적인 사용 증가인지 볼 때 쓴다).
+// 메모리 질의와 같은 Pod 선택자(pod)를 써서 조회 대상을 맞춘다. 값은 workload 합계이고 Pod 별 값이 아니다.
+//   - relay 의 게시 수는 relay 가 다시 보낸 작업만이다. 평소에는 0 이 정상이다.
+//   - frontend(nginx)는 처리량 메트릭을 내지 않는다. 없는 지표를 묻지 않고 없다고 적는다.
+func addThroughput(p *Plan, wl, pod string) {
+	var expr string
+	switch wl {
+	case "inference-worker":
+		p.Throughput, expr = "worker_messages_rate", fmt.Sprintf(`sum by (outcome) (rate(pg_worker_messages_total{%s}[5m]))`, pod)
+	case "backend":
+		p.Throughput, expr = "overall_request_rate", fmt.Sprintf(`sum(rate(http_request_duration_seconds_count{%s,route!~".*/(healthz|readyz)"}[5m]))`, pod)
+	case "relay":
+		p.Throughput, expr = "relay_publish_rate", fmt.Sprintf(`sum by (outcome) (rate(pg_relay_publish_total{%s}[5m]))`, pod)
+	default:
+		p.Notes = append(p.Notes, wl+" 은(는) 처리량 메트릭을 내지 않아 처리량 추이를 확인할 수 없다. 0 이라는 뜻이 아니다. loki_app 의 로그로만 볼 수 있다")
+		return
+	}
+	p.Instant[p.Throughput], p.Range[p.Throughput] = expr, expr
 }
 
 func alt(names []string) string {

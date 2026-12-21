@@ -448,23 +448,23 @@ func (p *Pipeline) summary(ctx context.Context, st *incident.State) (result, err
 	return result{}, err
 }
 
-func (p *Pipeline) description(st *incident.State) string {
-	parts := []string{fmt.Sprintf("Incident %s key=%s alert=%s severity=%s opened_at=%s", st.IncidentID, st.KeyPath, st.Alertname,
-		st.Severity, incident.ISO(st.OpenedAt.Time)), "Highlights:"}
-	files := ""
-	if ev := st.EvidenceSummary; ev != nil {
-		for _, h := range ev.Highlights {
-			parts = append(parts, "- "+h)
-		}
-		files = strings.Join(ev.Files, ",")
-	}
-	parts = append(parts, fmt.Sprintf("Evidence (S3, masked): s3://%s/%s files=%s", p.Bucket, st.Prefix, files),
-		"Read manifest.json first. Read-only investigation; do not take actions.")
+// description 은 조사 요청 설명이다. 잘리면 안 되는 것(사건, 증거 경로, 읽는 법)을 앞에, 길어질 수 있는 요약을 맨 뒤에 둔다.
+func (p *Pipeline) description(st *incident.State) opsagent.Description {
+	body := []string{"Read manifest.json first. Read-only investigation; do not take actions."}
 	if p.AWSHints != "" {
 		// CloudWatch(RDS·SQS)는 Collector 가 수집하지 않는다(권한 확대·중복 방지). 필요하면 Ops Agent 가 읽기 전용으로 본다.
-		parts = append(parts, "AWS resources (read-only CloudWatch check if relevant, e.g. RDS CPU/connections/FreeStorage, SQS ApproximateAgeOfOldestMessage): "+p.AWSHints)
+		body = append(body, "AWS resources (read-only CloudWatch check if relevant, e.g. RDS CPU/connections/FreeStorage, SQS ApproximateAgeOfOldestMessage): "+p.AWSHints)
 	}
-	return strings.Join(parts, "\n")
+	if ev := st.EvidenceSummary; ev != nil {
+		body = append(body, "Files: "+strings.Join(ev.Files, ","), "Highlights:")
+		for _, h := range ev.Highlights {
+			body = append(body, "- "+h)
+		}
+	}
+	return opsagent.Description{
+		Head: fmt.Sprintf("Incident %s key=%s alert=%s severity=%s opened_at=%s", st.IncidentID, st.KeyPath, st.Alertname,
+			st.Severity, incident.ISO(st.OpenedAt.Time)),
+		Bucket: p.Bucket, Body: strings.Join(body, "\n")}
 }
 
 type invRec struct {
@@ -548,8 +548,9 @@ func (p *Pipeline) investigation(ctx context.Context, st *incident.State) (resul
 		}
 		return result{}, errPending
 	}
+	stored := payload.Masked() // 보낸 본문에는 계정 ID 가 든 증거 경로가 있다. S3 기록에는 남기지 않는다
 	rec := invRec{Status: out.Status, ClaimedAt: claimedAt, FinishedAt: incident.TS(p.now()), Attempts: out.Attempts,
-		HTTPStatus: out.HTTPStatus, Detail: mask.Text(out.Detail), ResponseID: out.ResponseID, History: out.History, Payload: &payload}
+		HTTPStatus: out.HTTPStatus, Detail: mask.Text(out.Detail), ResponseID: out.ResponseID, History: out.History, Payload: &stored}
 	if _, err := p.putJSON(wctx, key, rec, etag); err != nil {
 		p.log().Error("investigation 기록 실패", "incident_id", st.IncidentID, "err", mask.Err(err))
 	}

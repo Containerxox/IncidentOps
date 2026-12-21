@@ -27,6 +27,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"regexp"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -142,10 +143,42 @@ type Payload struct {
 
 var priority = map[string]string{"critical": "HIGH", "warning": "MEDIUM"} // [가정] 그 밖은 LOW
 
-// BuildPayload 는 본문을 만든다. action 은 created 만 쓴다(updated·resolved 는 동작 미확인, 중복 조사 위험). 모든 문자열을 마스킹한다.
-func BuildPayload(st *incident.State, description, timestamp string, maxChars int) Payload {
+// Description 은 본문 설명의 재료다. 순서는 Head, 증거 경로, Body 이고, 길면 뒤(Body)부터 잘린다.
+type Description struct {
+	Head   string // 사건 ID·대상
+	Bucket string // 증거 버킷(Collector 설정값)
+	Body   string // 안내와 증거 요약. 외부에서 온 문자열(로그·이벤트)이 들어 있다
+}
+
+var (
+	bucketRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	idRe     = regexp.MustCompile(`^INC-[0-9]+$`)
+	prefixRe = regexp.MustCompile(`^incidents/[0-9]{4}/[0-9]{2}/(INC-[0-9]+)/$`)
+)
+
+// evidenceURI 는 Ops Agent 가 열 증거 경로다. 버킷 이름에 계정 ID 가 들어 있어 마스킹하면 열 수 없으므로 여기만 예외다.
+// 설정값(버킷)과 Collector 가 만든 사건 경로가 정해진 형식일 때만 그대로 쓰고, 아니면 마스킹한다.
+func evidenceURI(bucket string, st *incident.State) string {
+	uri := "s3://" + bucket + "/" + st.Prefix
+	m := prefixRe.FindStringSubmatch(st.Prefix)
+	if bucketRe.MatchString(bucket) && idRe.MatchString(st.IncidentID) && m != nil && m[1] == st.IncidentID {
+		return uri
+	}
+	return mask.Text(uri)
+}
+
+// Masked 는 기록용 사본이다. 증거 경로의 예외는 Ops Agent 로 보내는 본문에만 적용하고, S3 에 남기는 기록은 모두 마스킹한다.
+func (p Payload) Masked() Payload {
+	p.Description = mask.Text(p.Description)
+	return p
+}
+
+// BuildPayload 는 본문을 만든다. action 은 created 만 쓴다(updated·resolved 는 동작 미확인, 중복 조사 위험).
+// 증거 경로 한 줄을 뺀 모든 문자열을 마스킹한다. 조각마다 따로 마스킹하므로 요약에 같은 버킷 이름이 있어도 되돌아오지 않는다.
+func BuildPayload(st *incident.State, d Description, timestamp string, maxChars int) Payload {
 	k := st.Key
-	desc := mask.Text(description)
+	// 라벨이 비정상으로 길어도 경로가 밀려 잘리지 않게 Head 는 1/4 까지만 쓴다
+	desc := mask.Cut(d.Head, maxChars/4) + "\nEvidence (S3, masked content): " + evidenceURI(d.Bucket, st) + "\n" + mask.Text(d.Body)
 	if utf8.RuneCountInString(desc) > maxChars {
 		r := []rune(desc)
 		desc = string(r[:maxChars-12]) + "\n…(잘림)"

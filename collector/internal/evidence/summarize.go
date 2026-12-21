@@ -65,6 +65,7 @@ type PodSummary struct {
 	StartTime         string            `json:"startTime,omitempty"`
 	DeletionTimestamp string            `json:"deletionTimestamp,omitempty"`
 	Conditions        []Condition       `json:"conditions"`
+	InitContainers    []ContainerStatus `json:"initContainers,omitempty"` // init 컨테이너가 없는 Pod 에는 나오지 않는다
 	Containers        []ContainerStatus `json:"containers"`
 }
 
@@ -198,10 +199,6 @@ func containerSpec(c corev1.Container) ContainerSpec {
 
 // SummarizePod 는 Pod 요약이다.
 func SummarizePod(p corev1.Pod) PodSummary {
-	specs := map[string]corev1.Container{}
-	for _, c := range p.Spec.Containers {
-		specs[c.Name] = c
-	}
 	out := PodSummary{Name: p.Name, UID: string(p.UID), Phase: string(p.Status.Phase), Node: p.Spec.NodeName,
 		Conditions: []Condition{}, Containers: []ContainerStatus{}}
 	if p.Status.StartTime != nil {
@@ -213,13 +210,24 @@ func SummarizePod(p corev1.Pod) PodSummary {
 	for _, c := range p.Status.Conditions {
 		out.Conditions = append(out.Conditions, Condition{Type: string(c.Type), Status: string(c.Status), Reason: c.Reason})
 	}
-	for _, c := range p.Status.ContainerStatuses {
+	out.InitContainers = containerStatuses(p.Status.InitContainerStatuses, p.Spec.InitContainers)
+	out.Containers = append(out.Containers, containerStatuses(p.Status.ContainerStatuses, p.Spec.Containers)...)
+	return out
+}
+
+func containerStatuses(statuses []corev1.ContainerStatus, spec []corev1.Container) []ContainerStatus {
+	specs := map[string]corev1.Container{}
+	for _, c := range spec {
+		specs[c.Name] = c
+	}
+	var out []ContainerStatus
+	for _, c := range statuses {
 		cs := ContainerStatus{Name: c.Name, Ready: c.Ready, RestartCount: c.RestartCount, Image: c.Image,
 			State: stateOf(c.State), LastState: stateOf(c.LastTerminationState)}
 		if sp, ok := specs[c.Name]; ok {
 			cs.Resources = resourcesOf(sp.Resources)
 		}
-		out.Containers = append(out.Containers, cs)
+		out = append(out, cs)
 	}
 	return out
 }
@@ -285,6 +293,18 @@ func SummarizeNode(n corev1.Node) NodeSummary {
 			Message: c.Message, Time: mt(c.LastTransitionTime)})
 	}
 	return out
+}
+
+// started 는 한 번이라도 실행됐는지다(로그가 있을 수 있는지).
+func (c ContainerStatus) started() bool {
+	return c.LastState != nil || (c.State != nil && c.State.State != "waiting")
+}
+
+// initFailed 는 init 컨테이너가 실패한 적이 있는지다. 정상 완료(Completed)와 단순 대기(PodInitializing)는 실패가 아니다.
+func (c ContainerStatus) initFailed() bool {
+	bad := func(s *ContainerState) bool { return s != nil && s.ExitCode != nil && *s.ExitCode != 0 }
+	waiting := c.State != nil && c.State.State == "waiting" && c.State.Reason != "" && c.State.Reason != "PodInitializing" && c.State.Reason != "ContainerCreating"
+	return waiting || bad(c.State) || bad(c.LastState)
 }
 
 // problemFirst 는 문제가 큰 Pod 부터 정렬한다(NotReady·waiting 수, 재시작 수, 이름).

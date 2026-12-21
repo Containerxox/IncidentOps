@@ -25,6 +25,8 @@ const (
 	maxLogPods   = 3
 	logTail      = 200
 	logBytes     = 64 * 1024
+	initLogTail  = 50
+	initLogBytes = 8 * 1024 // init 로그 하나. 마스킹한 뒤 뒤쪽(마지막 오류)을 남긴다
 	lokiWindow   = 15 * time.Minute
 	lokiPriority = 100 // error·warn 줄(먼저 확보)
 	lokiContext  = 100 // info·unknown 줄(nginx 접근 로그, Worker 작업 처리 과정 등 맥락)
@@ -98,6 +100,8 @@ type run struct {
 	ranges   map[string]any
 	rangeRaw map[string][]Series
 	logs     map[string]string
+	initLogs map[string]string // logs 파일에 함께 넣되, 크기 제한에 걸리면 이쪽을 먼저 줄인다
+	end      time.Time         // 모든 range 질의의 끝 시각. 메모리와 처리량의 시간 구간을 맞춘다
 	changes  map[string]any
 }
 
@@ -202,7 +206,7 @@ func (c *Collector) Collect(ctx context.Context, st *incident.State) Bundle {
 	c.defaults()
 	k := st.Key
 	r := &run{c: c, ctx: ctx, sem: make(chan struct{}, c.Cfg.Concurrency), files: map[string]any{},
-		metrics: map[string]any{}, raw: map[string][]Sample{}, ranges: map[string]any{}, rangeRaw: map[string][]Series{}, logs: map[string]string{}, changes: map[string]any{}}
+		metrics: map[string]any{}, raw: map[string][]Sample{}, ranges: map[string]any{}, rangeRaw: map[string][]Series{}, logs: map[string]string{}, initLogs: map[string]string{}, end: c.now(), changes: map[string]any{}}
 	r.files["alert"] = map[string]any{"alertname": st.Alertname, "severity": st.Severity, "labels": st.Labels,
 		"opened_at": st.OpenedAt, "key": k}
 
@@ -248,11 +252,14 @@ func (c *Collector) Collect(ctx context.Context, st *incident.State) Bundle {
 	r.files["metrics"] = r.metrics
 	if len(r.ranges) > 0 {
 		r.files["metrics_range"] = map[string]any{"window": c.Cfg.RangeWindow.String(), "step": c.Cfg.RangeStep.String(), "series": r.ranges}
+		if k.FaultClass == "oom" {
+			r.files["metrics_range"].(map[string]any)["throughput"] = throughputStatus(plan.Throughput, r.rangeRaw)
+		}
 		for _, h := range memoryTrend(r.rangeRaw) {
 			r.hls = append(r.hls, highlight{40, h})
 		}
 	}
-	if len(r.logs) > 0 {
+	if len(r.logs)+len(r.initLogs) > 0 {
 		r.files["logs"] = r.logs
 	}
 	r.files["changes"] = r.changes
@@ -319,6 +326,12 @@ func (r *run) workload(ns, wl string, multi bool) {
 		problemFirst(pods)
 		r.set(file("pods"), map[string]any{"total": len(pods), "items": head(pods, maxPods)})
 		for _, p := range head(pods, maxLogPods) {
+			for _, c := range p.InitContainers {
+				if c.initFailed() {
+					r.highlight(20, fmt.Sprintf("%s/init:%s: %s(%s), last=%s, restarts=%d", p.Name, c.Name,
+						stateName(c.State), reasonOr(c.State), reasonOr(c.LastState), c.RestartCount))
+				}
+			}
 			for _, c := range p.Containers {
 				st, last := c.State, c.LastState
 				if !c.Ready || (st != nil && st.State == "waiting") || last != nil {
@@ -357,22 +370,30 @@ func (r *run) workload(ns, wl string, multi bool) {
 			})
 		}()
 	}
-	for _, p := range head(pods, maxLogPods) {
-		for _, c := range p.Containers {
-			if c.Ready && c.RestartCount == 0 {
-				continue
-			}
+	logsOf := func(pod string, c ContainerStatus, init bool) {
+		if c.Ready && c.RestartCount == 0 {
+			return
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r.podLog(ns, pod, c.Name, false, init)
+		}()
+		if c.RestartCount > 0 {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				r.podLog(ns, p.Name, c.Name, false)
+				r.podLog(ns, pod, c.Name, true, init)
 			}()
-			if c.RestartCount > 0 {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					r.podLog(ns, p.Name, c.Name, true)
-				}()
+		}
+	}
+	for _, p := range head(pods, maxLogPods) {
+		for _, c := range p.Containers {
+			logsOf(p.Name, c, false)
+		}
+		for _, c := range p.InitContainers {
+			if c.started() { // 시작한 적이 없으면 로그가 없다
+				logsOf(p.Name, c, true)
 			}
 		}
 	}
@@ -388,20 +409,28 @@ func (r *run) workload(ns, wl string, multi bool) {
 	}
 }
 
-func (r *run) podLog(ns, pod, container string, previous bool) {
+func (r *run) podLog(ns, pod, container string, previous, init bool) {
 	name := "log:" + pod + "/" + container
 	key := pod + "/" + container
 	if previous {
 		name, key = "log-previous:"+pod+"/"+container, key+" (previous)"
 	}
+	into, lines := r.logs, int64(logTail)
+	if init {
+		// limitBytes 는 앞에서부터 읽고 멈춘다. init 한도를 그대로 넘기면 마지막 오류 줄이 빠질 수 있어, 넉넉히 읽고 뒤쪽을 남긴다.
+		name, key, into, lines = "init-"+name, key+" (init)", r.initLogs, initLogTail
+	}
 	r.call(name, func(ctx context.Context) error {
-		s, err := r.c.Kube.PodLog(ctx, ns, pod, container, previous, logTail, logBytes)
+		s, err := r.c.Kube.PodLog(ctx, ns, pod, container, previous, lines, logBytes)
 		if err != nil {
 			return err
 		}
+		if init {
+			s = mask.Text(s) // 자르기(addInitLogs)보다 먼저 가린다. 먼저 자르면 비밀의 잘린 조각이 규칙에 걸리지 않는다
+		}
 		if s != "" {
 			r.mu.Lock()
-			r.logs[key] = s
+			into[key] = s
 			r.mu.Unlock()
 		}
 		return nil
@@ -510,7 +539,7 @@ func (r *run) instant(name, expr string) {
 }
 
 func (r *run) rangeQuery(name, expr string) {
-	end := r.c.now()
+	end := r.end
 	start := end.Add(-r.c.Cfg.RangeWindow)
 	r.call("prom-range:"+name, func(ctx context.Context) error {
 		res, err := r.c.Prom.QueryRange(ctx, expr, start, end, r.c.Cfg.RangeStep)
@@ -615,6 +644,34 @@ func memoryTrend(raw map[string][]Series) []string {
 	return out
 }
 
+// throughputStatus 는 처리량 추이를 읽는 법이다. 조회 실패, 결과 없음, 실제 0 을 섞지 않는다.
+//   - no_metric: 이 workload 가 내는 처리량 지표가 없다(notes 참고)
+//   - query_failed: 조회하지 못했다(errors 참고)
+//   - no_data: 조회했지만 값이 없다(수집 전, Pod 없음 등). 0 이 아니다
+//   - zero: 값이 있고 모두 0 이다 / ok: 0 이 아닌 값이 있다
+func throughputStatus(name string, raw map[string][]Series) map[string]any {
+	if name == "" {
+		return map[string]any{"metric": nil, "status": "no_metric"}
+	}
+	out := map[string]any{"metric": name, "status": "query_failed"}
+	series, ok := raw[name]
+	if !ok {
+		return out
+	}
+	out["status"] = "no_data"
+	for _, s := range series {
+		for _, v := range s.Values {
+			if f, ok := num(v[1]); ok && f != 0 {
+				out["status"] = "ok"
+				return out
+			} else if ok {
+				out["status"] = "zero"
+			}
+		}
+	}
+	return out
+}
+
 func nz(f float64) float64 {
 	if f == 0 {
 		return math.Inf(1)
@@ -678,6 +735,13 @@ func (c *Collector) finalize(r *run) Bundle {
 			errs = append(errs, name+": 사건 전체 크기 제한으로 제외")
 			continue
 		}
+		if name == "logs" && len(r.initLogs) > 0 {
+			var note string
+			if v, note = addInitLogs(v, r.initLogs, min(c.Cfg.FileMaxBytes, c.Cfg.TotalMaxBytes-total)); note != "" {
+				errs = append(errs, "logs: "+note)
+			}
+			b, _ = json.Marshal(v)
+		}
 		total += len(b)
 		out.Files[name] = v
 	}
@@ -692,6 +756,43 @@ func (c *Collector) finalize(r *run) Bundle {
 		out.Errors = append(out.Errors, mask.Text(e))
 	}
 	return out
+}
+
+// addInitLogs 는 이미 크기를 맞춘 본 컨테이너 로그에 init 로그(마스킹된 것)를 50줄·8KiB 까지 더한다. 본 로그는 바꾸지 않고,
+// 저장 크기(JSON 이스케이프 포함)가 limit 을 넘으면 init 로그를 줄이고, 그래도 넘으면 뺀다.
+func addInitLogs(base any, init map[string]string, limit int) (any, string) {
+	main, _ := base.(map[string]any)
+	for keep := initLogBytes; keep >= 1024; keep /= 2 {
+		all := make(map[string]any, len(main)+len(init))
+		for k, s := range init {
+			all[k] = tailLog(s, initLogTail, keep)
+		}
+		for k, v := range main {
+			all[k] = v
+		}
+		if b, _ := json.Marshal(all); len(b) <= limit {
+			if keep < initLogBytes {
+				return all, "크기 제한으로 init 컨테이너 로그를 줄임"
+			}
+			return all, ""
+		}
+	}
+	return base, "크기 제한으로 init 컨테이너 로그 제외"
+}
+
+// tailLog 는 마지막 lines 줄, maxBytes 바이트만 남긴다(표시 문구 포함). 가능하면 줄 경계에서 자른다.
+func tailLog(s string, lines, maxBytes int) string {
+	l := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	s = strings.Join(l[max(0, len(l)-lines):], "\n")
+	if len(s) <= maxBytes {
+		return s
+	}
+	const mark = "…(잘림)…"
+	s = s[len(s)-(maxBytes-len(mark)):]
+	if i := strings.IndexByte(s, '\n'); i >= 0 && i < len(s)-1 {
+		s = s[i+1:]
+	}
+	return mark + strings.ToValidUTF8(s, "")
 }
 
 // generic 은 구조체를 JSON 값(map·slice·string·float64)으로 바꾼다. 마스킹이 모든 문자열에 닿게 하기 위해서다.
