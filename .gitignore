@@ -80,3 +80,7 @@ lambdas/dist/
 # `git rm --cached` 로 추적만 해제한다(README 6개, k8s/rules/tests/)
 *.md
 k8s/rules/tests/
+
+# L7 Ops Agent 지침·Skills: 빌드 스크립트와 시험도 로컬 전용(*.md, *.zip, dist/ 는 위 규칙으로 이미 제외)
+agent/build.py
+agent/tests/
