@@ -46,10 +46,16 @@ install -d -o kiro -g kiro -m 700 /home/kiro/.kiro /home/kiro/.kiro/agents /home
 install -o root -g root -m 644 "$APP/agent/incidentops-reporter.json" /home/kiro/.kiro/agents/
 
 # 5. 서비스. AI 사용자의 인스턴스 역할 접근 차단을 Crew 설치보다 먼저 켠다
-install -m 644 "$SRC"/systemd/incidentops-*.service "$SRC"/systemd/incidentops-*.timer /etc/systemd/system/
+# 예전 1분 타이머가 남아 있으면 지운다(Socket Mode 서비스로 대체됨)
+OLD=incidentops-approvals.timer
+systemctl stop "$OLD" 2>/dev/null || true
+systemctl disable "$OLD" 2>/dev/null || true
+rm -f "/etc/systemd/system/$OLD" "/etc/systemd/system/timers.target.wants/$OLD"
+install -m 644 "$SRC"/systemd/incidentops-*.service /etc/systemd/system/
 if [ "$ONLY_BASE" = --base ]; then echo "기본 설치 완료(--base)"; exit 0; fi
 systemctl daemon-reload
 systemctl enable --now incidentops-firewall.service
+systemctl try-restart incidentops-approvals.service # 업데이트일 때만 새 코드로 다시 시작한다
 
 # 6. Kiro CLI 와 Kiro Crew: 버전 고정. 두 설치 프로그램이 받은 파일의 체크섬(Crew 는 서명도)을 확인한다
 as_kiro() { runuser -u kiro -- env -i HOME=/home/kiro USER=kiro LANG=C.UTF-8 PATH=/home/kiro/.local/bin:/usr/local/bin:/usr/bin:/bin KIROCREW_SKIP_MODEL_DOWNLOAD=1 "$@"; }
@@ -67,5 +73,6 @@ cat <<'M'
   2) sudo systemctl enable --now incidentops-crew
   3) /etc/incidentops/kiro.json 작성(kiro/kiro.example.json 참고) 후
      sudo chown root:iokiro /etc/incidentops/kiro.json && sudo chmod 640 /etc/incidentops/kiro.json
-  4) sudo systemctl enable --now incidentops-approvals.timer
+  4) Kiro Slack 비밀을 {"token":"<봇 토큰>","app_token":"<App-level 토큰>"} 형식으로 저장
+  5) sudo systemctl enable --now incidentops-approvals     # 상태: systemctl status incidentops-approvals
 M

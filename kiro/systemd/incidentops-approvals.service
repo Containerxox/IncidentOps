@@ -1,16 +1,24 @@
 [Unit]
-Description=IncidentOps: 승인 전달(한 번 확인)
+Description=IncidentOps: 승인 감지(Slack Socket Mode)와 L5 전달
 After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
-Type=oneshot
 User=iokiro
 Group=iokiro
-ExecStart=/opt/incidentops/bin/io-kiro approvals
-# L5 제한 시간(120초)과 Kiro 의 읽기 제한(150초)보다 길게 둔다. 도중에 끊기면 결과를 모르는 것으로 처리한다
-TimeoutStartSec=600
+ExecStart=/opt/incidentops/bin/io-kiro listen
+Restart=on-failure
+RestartSec=30
+# 78 = 설정·인증 오류. 다시 시작하지 않고 failed 로 남긴다(systemctl status, journalctl 로 원인 확인)
+RestartPreventExitStatus=78
+# 멈출 때 진행 중인 L5 호출(최대 150초)이 끝나기를 기다린다. 도중에 끊기면 결과를 모르는 것으로 처리한다
+TimeoutStopSec=180
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/iokiro
 ProtectHome=yes
 PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

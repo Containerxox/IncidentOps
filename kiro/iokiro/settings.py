@@ -41,6 +41,10 @@ class SettingsError(ValueError):
     pass
 
 
+class ConfigError(Exception):
+    """사람이 고쳐야 하는 설정·인증 오류. 다시 시도하지 않고 멈춘다. 문장에 비밀값을 넣지 않는다."""
+
+
 @dataclass(frozen=True)
 class Settings:
     region: str

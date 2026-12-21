@@ -11,7 +11,9 @@ from typing import Any, Callable
 
 from approver import github, http, kube, slack, timeutil
 
-from .settings import Settings
+from .settings import ConfigError, Settings
+
+_SECRET_CONFIG = {"AccessDeniedException", "ResourceNotFoundException", "InvalidRequestException", "InvalidParameterException", "DecryptionFailure"}
 
 
 class CallError(Exception):
@@ -33,6 +35,32 @@ def _change(name: str, fn: Callable[[], http.Response], ok: tuple[int, ...]) -> 
     if r.status not in ok or not isinstance(data, dict):
         raise CallError(f"{name}: HTTP {r.status}", "unknown" if r.status >= 500 or r.status in ok else "rejected")
     return data
+
+
+def slack_tokens(sm: Any, secret_id: str) -> tuple[str, str]:
+    """Kiro Slack 비밀에서 (봇 토큰, App-level 토큰)을 읽는다. 형식: {"token":"xoxb-…","app_token":"xapp-…"}. 오류에 값을 넣지 않는다."""
+    from botocore.exceptions import ClientError
+
+    try:
+        raw = sm.get_secret_value(SecretId=secret_id).get("SecretString") or ""
+    except ClientError as e:
+        code = str((e.response.get("Error") or {}).get("Code") or "")
+        if code in _SECRET_CONFIG:
+            raise ConfigError(f"Kiro Slack 비밀을 읽을 수 없다({code})") from None
+        raise
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        d = None
+    if not isinstance(d, dict):
+        raise ConfigError("Kiro Slack 비밀이 JSON 형식이 아니다")
+    out = []
+    for k, prefix in (("token", "xoxb-"), ("app_token", "xapp-")):
+        v = d.get(k)
+        if not isinstance(v, str) or not v.strip().startswith(prefix):
+            raise ConfigError(f"Kiro Slack 비밀에 {k} 가 없거나 형식이 다르다")
+        out.append(v.strip())
+    return out[0], out[1]
 
 
 class Slack(slack.Client):
@@ -177,6 +205,10 @@ class Clients:
         sm = sess.client("secretsmanager", config=read)
         self.store: Any = S3Store(sess.client("s3", config=read), s.bucket)
         self.slack: Any = Slack(lambda: slack.token_from_secret(sm, s.slack_token_secret))
+        self.slack_tokens = lambda: slack_tokens(sm, s.slack_token_secret)
         self.github: Any = GitHub(s.github_repo, lambda: github.app_secret(sm, s.github_app_secret))
-        self.kube: Any = kube.Client(s.eks_endpoint, s.ca_pem, lambda: kube.eks_token(sess.get_credentials(), s.eks_cluster, s.region))
+        try:
+            self.kube: Any = kube.Client(s.eks_endpoint, s.ca_pem, lambda: kube.eks_token(sess.get_credentials(), s.eks_cluster, s.region))
+        except (OSError, ValueError) as e:  # ssl.SSLError 는 OSError 다: CA 값이 인증서가 아니다
+            raise ConfigError(f"설정 eks_ca_data 가 올바른 인증서가 아니다({type(e).__name__})") from None
         self.approver: Any = Approver(sess.client("lambda", config=once), s.approver_function)
