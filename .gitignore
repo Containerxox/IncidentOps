@@ -69,3 +69,14 @@ lambdas/event_handler/**/*.md
 # 테스트·음성 대조 스크립트·README 는 삭제하지 않고 같은 위치에서 로컬로만 관리한다.
 lambdas/approval_executor/tests/
 lambdas/approval_executor/**/*.md
+
+# L6 Terraform: 시험(mock 시험, 권한 대조, 음성 대조)과 README 는 로컬 전용. 코드·예시·lock 파일만 추적한다
+terraform/**/tests/
+terraform/**/*.md
+# Lambda 배포 묶음 결과물(lambdas/build.sh). dist/ 규칙과 같은 대상, 명시
+lambdas/dist/
+
+# 2026-12-20(L6 마무리): 문서와 시험은 모두 로컬 전용. 이미 추적 중인 파일은 로컬 파일을 지우지 않고
+# `git rm --cached` 로 추적만 해제한다(README 6개, k8s/rules/tests/)
+*.md
+k8s/rules/tests/

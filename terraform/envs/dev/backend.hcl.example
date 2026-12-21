@@ -1,0 +1,6 @@
+# Parking Guardian bootstrap 이 만든 State 버킷을 함께 쓴다(key 는 versions.tf 에 고정: incidentops/dev/terraform.tfstate).
+# 이 파일을 backend.hcl 로 복사해 값을 넣는다. backend.hcl 은 계정 ID 가 들어가므로 Git 에 올리지 않는다.
+bucket       = "parking-guardian-tfstate-<계정ID>"
+region       = "ap-northeast-2"
+encrypt      = true
+use_lockfile = true

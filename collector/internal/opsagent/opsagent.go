@@ -33,6 +33,7 @@ import (
 
 	"github.com/Containerxox/IncidentOps/collector/internal/incident"
 	"github.com/Containerxox/IncidentOps/collector/internal/mask"
+	"github.com/Containerxox/IncidentOps/collector/internal/secret"
 )
 
 // 결과 상태
@@ -196,9 +197,9 @@ type Outcome struct {
 
 // Client 는 웹훅 호출과 재시도 정책이다.
 type Client struct {
-	URL         func() string
-	Secret      func() string
-	Auth        string // hmac | bearer
+	URL         secret.Source // 웹훅 URL(Secrets Manager 비밀의 url 필드, D45)
+	Secret      secret.Source // 서명(HMAC) 또는 Bearer 비밀(같은 비밀의 secret 필드)
+	Auth        string        // hmac | bearer
 	Transport   Transport
 	MaxAttempts int
 	Retry5xx    bool                                             // 기본 false(위 원칙)
@@ -243,18 +244,37 @@ func snippet(b []byte, n int) string {
 	return mask.Text(string(bytes.ToValidUTF8(b, []byte("?"))))
 }
 
-// Trigger 는 조사 시작을 요청한다. 호출자(pipeline)는 S3 선점에 성공한 경우에만 부른다.
-func (c *Client) Trigger(ctx context.Context, p Payload) Outcome {
-	url, secret := "", ""
-	if c.URL != nil {
-		url = c.URL()
+// Creds 는 한 번의 조사 요청에 쓰는 인증 정보다. 로그·기록에 남기지 않는다.
+type Creds struct{ url, secret string }
+
+// Ready 는 인증 정보가 채워졌는지다.
+func (c Creds) Ready() bool { return c.url != "" && c.secret != "" }
+
+// Prepare 는 인증 정보를 조회한다. 호출자(pipeline)는 S3 선점 **전에** 부른다:
+// 조회에 실패하면 선점하지 않고 요청도 보내지 않으므로, 비밀이 복구된 뒤 같은 사건을 다시 처리해도 중복 조사가 없다.
+func (c *Client) Prepare(ctx context.Context) (Creds, error) {
+	if c.URL == nil || c.Secret == nil {
+		return Creds{}, fmt.Errorf("%w: 웹훅 비밀 설정 없음", secret.ErrUnavailable)
 	}
-	if c.Secret != nil {
-		secret = c.Secret()
+	u, err := c.URL.Get(ctx)
+	if err != nil {
+		return Creds{}, err
 	}
-	if url == "" || secret == "" {
-		return Outcome{Status: StatusRejected, Detail: "웹훅 URL 또는 비밀이 설정되지 않았다"}
+	sec, err := c.Secret.Get(ctx)
+	if err != nil {
+		return Creds{}, err
 	}
+	return Creds{url: u, secret: sec}, nil
+}
+
+// Trigger 는 조사 시작을 요청한다. 호출자(pipeline)는 Prepare 성공 뒤 S3 선점에 성공한 경우에만 부른다.
+func (c *Client) Trigger(ctx context.Context, cr Creds, p Payload) Outcome {
+	if !cr.Ready() {
+		// 호출 순서가 지켜지면 오지 않는다(Prepare 실패 시 선점하지 않는다). 보내지 않았으므로 요청 미전송으로 남긴다
+		return Outcome{Status: StatusFailed, Detail: "웹훅 인증 정보 없음(요청 미전송)",
+			History: []Attempt{{Attempt: 1, Error: "not_sent:no credentials"}}}
+	}
+	url, secret := cr.url, cr.secret
 	max := c.MaxAttempts
 	if max < 1 {
 		max = 3

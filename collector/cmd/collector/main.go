@@ -21,6 +21,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -33,6 +34,7 @@ import (
 	"github.com/Containerxox/IncidentOps/collector/internal/notify"
 	"github.com/Containerxox/IncidentOps/collector/internal/opsagent"
 	"github.com/Containerxox/IncidentOps/collector/internal/pipeline"
+	secretpkg "github.com/Containerxox/IncidentOps/collector/internal/secret"
 	"github.com/Containerxox/IncidentOps/collector/internal/server"
 	"github.com/Containerxox/IncidentOps/collector/internal/store"
 )
@@ -106,14 +108,19 @@ func run(log *slog.Logger) error {
 			NodeJournal: s.NodeJournal, MinRouteSamples: s.MinRouteSamples},
 		Log: log,
 	}
+	// Ops Agent 웹훅·Slack 봇 토큰은 Pod Identity 로 Secrets Manager 에서 직접 읽는다(D45). 시작할 때는 조회하지 않는다:
+	// 일시 장애로 Pod 가 재시작을 반복하지 않게, 쓰는 시점에 조회하고 실패하면 그 작업만 나중에 다시 한다.
+	sm := secretsmanager.NewFromConfig(awsCfg)
+	webhook := &secretpkg.Cached{Client: sm, Name: s.SecretOpsAgentWebhook}
+	slackBot := &secretpkg.Cached{Client: sm, Name: s.SecretSlackBot}
 	agent := &opsagent.Client{
-		URL: secret("ops-agent-webhook-url"), Secret: secret("ops-agent-webhook-secret"), Auth: s.WebhookAuth,
+		URL: webhook.Field("url"), Secret: webhook.Field("secret"), Auth: s.WebhookAuth,
 		Transport:   &opsagent.HTTPTransport{Client: &http.Client{}, Timeout: s.WebhookTimeout},
 		MaxAttempts: s.WebhookMaxAttempts, Retry5xx: s.WebhookRetry5xx,
 	}
 	p := &pipeline.Pipeline{
 		Mgr: mgr, Store: st, Evidence: col, Agent: agent, Bucket: s.Bucket, Channel: s.SlackChannel, AWSHints: s.AWSResourceHints,
-		Slack:           &notify.Slack{Token: secret("slack-bot-token"), Channel: s.SlackChannel},
+		Slack:           &notify.Slack{Bot: slackBot.TokenField("token"), Channel: s.SlackChannel},
 		Summary:         &notify.CloudWatch{Client: cloudwatchlogs.NewFromConfig(awsCfg), Group: s.LogGroup, Stream: s.LogStream},
 		StepMaxAttempts: s.StepMaxAttempts, ClaimStaleAfter: s.ClaimStaleAfter, DescriptionMaxChars: s.DescriptionMax, Log: log,
 	}

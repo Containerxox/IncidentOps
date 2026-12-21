@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +29,11 @@ type Settings struct {
 	KarpenterNamespace string
 	ArgoNamespace      string
 	ListenAddr         string
-	SecretsDir         string
+	SecretsDir         string // 마운트 비밀(collector-token, ESO 경유)만 이 폴더에서 읽는다
+
+	// Collector 가 Pod Identity 로 직접 읽는 Secrets Manager 비밀의 **이름**(값이 아니다, D45). Terraform var.secret_names 와 같다
+	SecretOpsAgentWebhook string // JSON {"url","secret"}
+	SecretSlackBot        string // 문자열 또는 JSON {"token"}
 
 	Cooldown    time.Duration // [가정] 해소 후 이 시간 안 재발은 같은 INC
 	NoTaskAfter time.Duration // [가정] 웹훅 성공 후 확정 조사 ID 가 이 시간 동안 없으면 보고
@@ -72,6 +77,7 @@ func Defaults() Settings {
 		PrometheusURL: "http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090", LokiURL: "http://loki.monitoring.svc:3100",
 		LokiTenant: "pg", ConfigRepoURL: "https://github.com/Containerxox/Parking-guardian-config",
 		KedaNamespace: "keda", KarpenterNamespace: "karpenter", ArgoNamespace: "argocd", ListenAddr: ":8080", SecretsDir: "/etc/incidentops",
+		SecretOpsAgentWebhook: "incidentops/dev/ops-agent-webhook", SecretSlackBot: "incidentops/dev/slack-bot",
 		Cooldown: 30 * time.Minute, NoTaskAfter: 10 * time.Minute, ClaimStaleAfter: 5 * time.Minute,
 		InvestigationTimeout: 60 * time.Minute, ReportTimeout: 30 * time.Minute, RecoveryCheckAfter: 15 * time.Minute, ApplyDeadline: 30 * time.Minute,
 		MinRouteSamples: 20,
@@ -92,7 +98,8 @@ func FromEnv(getenv func(string) string) (Settings, error) {
 		"IO_PROMETHEUS_URL": &s.PrometheusURL, "IO_LOKI_URL": &s.LokiURL, "IO_LOKI_TENANT": &s.LokiTenant,
 		"IO_CONFIG_REPO_URL": &s.ConfigRepoURL, "IO_KEDA_NAMESPACE": &s.KedaNamespace, "IO_KARPENTER_NAMESPACE": &s.KarpenterNamespace,
 		"IO_ARGOCD_NAMESPACE": &s.ArgoNamespace, "IO_LISTEN_ADDR": &s.ListenAddr, "IO_SECRETS_DIR": &s.SecretsDir, "IO_WEBHOOK_AUTH": &s.WebhookAuth,
-		"IO_AWS_RESOURCE_HINTS": &s.AWSResourceHints,
+		"IO_AWS_RESOURCE_HINTS":       &s.AWSResourceHints,
+		"IO_SECRET_OPS_AGENT_WEBHOOK": &s.SecretOpsAgentWebhook, "IO_SECRET_SLACK_BOT": &s.SecretSlackBot,
 	}
 	for k, p := range str {
 		if v := strings.TrimSpace(getenv(k)); v != "" {
@@ -139,11 +146,20 @@ func FromEnv(getenv func(string) string) (Settings, error) {
 	if s.WebhookAuth != "hmac" && s.WebhookAuth != "bearer" {
 		return s, fmt.Errorf("IO_WEBHOOK_AUTH 는 hmac 또는 bearer")
 	}
+	for k, v := range map[string]string{"IO_SECRET_OPS_AGENT_WEBHOOK": s.SecretOpsAgentWebhook, "IO_SECRET_SLACK_BOT": s.SecretSlackBot} {
+		// 이름 대신 값(토큰·URL)을 넣는 실수를 막는다
+		if !secretName.MatchString(v) || strings.HasPrefix(v, "xox") || strings.Contains(v, "//") {
+			return s, fmt.Errorf("%s 는 Secrets Manager 비밀 이름이어야 한다", k)
+		}
+	}
 	if s.RequestDeadline >= 10*time.Second {
 		return s, fmt.Errorf("IO_REQUEST_DEADLINE 은 Alertmanager timeout(10s)보다 짧아야 한다")
 	}
 	return s, nil
 }
+
+// secretName 은 Secrets Manager 이름 형식이다(값을 잘못 넣어도 공백·따옴표·콜론 등으로 대부분 거부된다).
+var secretName = regexp.MustCompile(`^[A-Za-z0-9/_+=.@-]{1,512}$`)
 
 // SecretFile 은 마운트된 Secret 파일이다. 내용이 바뀌면(ESO 갱신, 토큰 교체) 다시 읽는다. 파일이 없으면 빈 문자열.
 type SecretFile struct {

@@ -1,0 +1,29 @@
+# IncidentOps Dev 변수 입력 안내. 이 파일을 terraform.tfvars 로 복사해 값을 넣는다(terraform.tfvars 는 Git 에 올라가지 않는다).
+# 비밀값은 여기에 넣지 않는다. 비밀은 Secrets Manager 에 사용자가 직접 넣고(CON), 여기에는 이름만 기본값으로 있다.
+
+aws_region      = "ap-northeast-2"
+pg_project_name = "parking-guardian" # PG bootstrap 의 project_name
+
+# 구성 요소별 활성화. 필요한 수동 구성이 끝난 뒤에만 true 로 바꾼다(L6 문서 §실습 순서).
+enable_collector         = false # PG Dev 클러스터 + Secrets(collector-token, ops-agent-webhook, slack-bot)
+enable_event_handler     = false # Agent Space + SSM 문서 + Kiro EC2
+enable_approval_executor = false # PG Dev VPC·EKS + Slack·GitHub App
+
+# Slack(EXT). 채널·사용자·봇 ID 는 비밀이 아니다
+# slack_channel_id        = "C0123456789"
+# approver_slack_user_ids = ["U0123456789"]
+# kiro_slack_bot_id       = "B0123456789"
+
+# L4(CON)
+# agent_space_id    = "<Agent Space ID>"
+# ssm_document_name = "<SSM 문서 이름>"
+# kiro_instance_id  = "i-0123456789abcdef0"
+
+# L5(EXT)
+# config_repo       = "<owner>/<repo>"
+# kiro_github_login = "<kiro-app-slug>[bot]"
+
+# L5 동시성·시간(기본값이 설계값이다)
+# approval_executor_reserved_concurrency = 1
+# approval_executor_timeout_seconds      = 120
+# approval_executor_stale_seconds        = 300

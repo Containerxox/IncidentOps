@@ -22,21 +22,26 @@ import (
 	"github.com/Containerxox/IncidentOps/collector/internal/incident"
 	"github.com/Containerxox/IncidentOps/collector/internal/mask"
 	"github.com/Containerxox/IncidentOps/collector/internal/opsagent"
+	"github.com/Containerxox/IncidentOps/collector/internal/secret"
 	"github.com/Containerxox/IncidentOps/collector/internal/store"
 )
 
 // 쓰는 쪽에서 정의한 작은 인터페이스(테스트에서 가짜로 바꾼다)
 
+// Slack: 토큰을 먼저 조회(Token)하고, 성공했을 때만 선점한 뒤 게시(Post)한다(D45).
 type Slack interface {
-	Post(ctx context.Context, text, threadTS string) (string, error)
+	Token(ctx context.Context) (string, error)
+	Post(ctx context.Context, token, text, threadTS string) (string, error)
 }
 
 type Summary interface {
 	Put(ctx context.Context, msg map[string]any, at time.Time) error
 }
 
+// Agent: 인증 정보를 먼저 조회(Prepare)하고, 성공했을 때만 선점한 뒤 요청(Trigger)한다(D45).
 type Agent interface {
-	Trigger(ctx context.Context, p opsagent.Payload) opsagent.Outcome
+	Prepare(ctx context.Context) (opsagent.Creds, error)
+	Trigger(ctx context.Context, cr opsagent.Creds, p opsagent.Payload) opsagent.Outcome
 }
 
 type Evidence interface {
@@ -183,6 +188,10 @@ func (p *Pipeline) step(ctx context.Context, key, id, name string, fn func(conte
 			s.Errors[name] = msg
 			if s.Attempts[name] >= max {
 				s.Steps[name] = incident.StepFailed
+				if name == "investigation" && errors.Is(err, secret.ErrUnavailable) {
+					// 인증 정보를 끝내 읽지 못했다: 자동 재시도가 끝났으므로 사람에게 알린다(요청 미전송, 기존 알림 종류를 쓴다)
+					s.AddNotice(incident.Notice{ID: "investigation", Kind: "investigation_failed", Detail: msg})
+				}
 			}
 			return true
 		})
@@ -323,7 +332,7 @@ func (p *Pipeline) rootText(st *incident.State, first incident.Notice) string {
 // exceptionThread 는 정식 스레드가 없을 때 자동화 예외 루트를 게시하고 그 ts 를 돌려준다. 루트에 담은 알림(first)은 처리한 것으로 지운다.
 // 상태 객체의 thread 필드를 If-Match 로 먼저 차지한 쪽만 게시한다. 승인 실행 Lambda 의 register_report 도 같은 필드를
 // 조건부로 갱신하므로 Kiro 보고서와 예외 루트가 둘 다 "정식 스레드"가 될 수는 없다(메시지 중복 가능성은 남는다, 한계).
-func (p *Pipeline) exceptionThread(ctx context.Context, key, id string, first incident.Notice) (string, error) {
+func (p *Pipeline) exceptionThread(ctx context.Context, token, key, id string, first incident.Notice) (string, error) {
 	now := p.now()
 	var existing string
 	claimed := false
@@ -350,7 +359,7 @@ func (p *Pipeline) exceptionThread(ctx context.Context, key, id string, first in
 	if !claimed || st == nil {
 		return "", errPending
 	}
-	ts, perr := p.Slack.Post(ctx, p.rootText(st, first), "")
+	ts, perr := p.Slack.Post(ctx, token, p.rootText(st, first), "")
 	if perr != nil {
 		msg := mask.Cut(perr.Error(), 300)
 		_, _ = p.Mgr.Mutate(ctx, key, id, func(s *incident.State) bool {
@@ -491,6 +500,12 @@ func (p *Pipeline) investigation(ctx context.Context, st *incident.State) (resul
 	key := st.Prefix + "investigation.json"
 	// 본문을 먼저 만든다: 선점 뒤 예외로 "선점만 남는" 경우를 줄인다
 	payload := opsagent.BuildPayload(st, p.description(st), incident.ISO(p.now()), p.maxChars())
+	// 인증 정보를 선점 전에 조회한다. 실패하면 선점하지 않고 요청도 보내지 않는다(단계 오류 -> 기존 재시도·감시 루프).
+	// 그래서 조회 실패가 "선점만 남거나 rejected 로 끝난 조사"를 만들지 않는다.
+	creds, err := p.Agent.Prepare(ctx)
+	if err != nil {
+		return result{}, fmt.Errorf("웹훅 인증 정보 조회 실패(요청 미전송): %w", err)
+	}
 	etag, raw, err := p.claim(ctx, key)
 	if err != nil {
 		return result{}, err
@@ -521,7 +536,7 @@ func (p *Pipeline) investigation(ctx context.Context, st *incident.State) (resul
 		}
 	}
 	claimedAt := incident.TS(p.now())
-	out := p.Agent.Trigger(ctx, payload)
+	out := p.Agent.Trigger(ctx, creds, payload)
 	// 종료 신호로 ctx 가 취소돼도 이미 시작한 웹훅의 결과는 기록한다(기록을 못 하면 선점 만료 -> ambiguous)
 	wctx := context.WithoutCancel(ctx)
 	if ctx.Err() != nil && out.Status == opsagent.StatusFailed && neverSent(out.History) {
@@ -570,6 +585,15 @@ func (p *Pipeline) notices(ctx context.Context, key, id string) {
 		return
 	}
 	thread := st.ThreadTS()
+	if thread == "" && !hasException(st.PendingNotices) {
+		return // 정보성 알림만 있다: 정식 스레드를 기다린다(토큰도 조회하지 않는다)
+	}
+	// 토큰을 먼저 조회한다. 실패하면 스레드·알림을 선점하지 않고 게시하지 않는다(다음 감시 루프에서 다시 시도).
+	token, terr := p.Slack.Token(ctx)
+	if terr != nil {
+		p.log().Warn("Slack 토큰 조회 실패(게시하지 않음, 다음 감시 루프에서 다시 시도)", "incident_id", id, "err", mask.Err(terr))
+		return
+	}
 	if thread == "" {
 		var first *incident.Notice
 		for i := range st.PendingNotices {
@@ -581,7 +605,7 @@ func (p *Pipeline) notices(ctx context.Context, key, id string) {
 		if first == nil {
 			return // 정보성 알림만 있다: 정식 스레드를 기다린다
 		}
-		if thread, err = p.exceptionThread(ctx, key, id, *first); err != nil {
+		if thread, err = p.exceptionThread(ctx, token, key, id, *first); err != nil {
 			if !errors.Is(err, errPending) {
 				p.log().Warn("예외 스레드 생성 실패(다음 감시 루프에서 다시 시도)", "incident_id", id, "err", mask.Err(err))
 			}
@@ -596,7 +620,7 @@ func (p *Pipeline) notices(ctx context.Context, key, id string) {
 		if !p.claimNotice(ctx, key, id, nid) {
 			continue // 다른 작업자가 게시 중이거나 이미 게시했다
 		}
-		if _, err := p.Slack.Post(ctx, mask.Text(st.IncidentID+" "+noticeText(st, n)), thread); err != nil {
+		if _, err := p.Slack.Post(ctx, token, mask.Text(st.IncidentID+" "+noticeText(st, n)), thread); err != nil {
 			p.log().Warn("notice failed", "incident_id", id, "err", mask.Err(err))
 			p.releaseNotice(ctx, key, id, nid)
 			return // 다음 감시 루프에서 다시 시도
@@ -609,4 +633,14 @@ func (p *Pipeline) notices(ctx context.Context, key, id string) {
 			return
 		}
 	}
+}
+
+// hasException 은 자동화 예외(정보성이 아닌 알림)가 하나라도 있는지다.
+func hasException(ns []incident.Notice) bool {
+	for _, n := range ns {
+		if !incident.IsInfoNotice(n.Kind) {
+			return true
+		}
+	}
+	return false
 }

@@ -1,0 +1,8 @@
+# Argo CD Application incidentops(Config 저장소 argocd/envs/dev/apps/incidentops.yaml)가 이 파일로 배포 대상을 고른다.
+# rules/tests/ 의 promtool 시험 파일과 build/ 는 Kubernetes 리소스가 아니므로 넣지 않는다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - rules/incidentops-rules.yaml
+  # 승인 실행 Lambda(L5) RBAC. L6 에서 추가(2026-12-20). 권한 범위는 파일 주석 참고
+  - rbac/approval-executor.yaml

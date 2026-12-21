@@ -16,18 +16,31 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs/types"
 
 	"github.com/Containerxox/IncidentOps/collector/internal/mask"
+	"github.com/Containerxox/IncidentOps/collector/internal/secret"
 )
 
 // Slack 은 IncidentOps 봇(chat:write)으로 사건 채널에 쓴다. H1 에서 초대·권한을 확인했다.
+// 봇 토큰은 Secrets Manager 에서 직접 읽는다(Bot, D45). 호출자(pipeline)는 Token 으로 먼저 조회한 뒤 선점하고 Post 에 넘긴다.
 type Slack struct {
-	Token   func() string
+	Bot     secret.Source
 	Channel string
 	BaseURL string // 기본 https://slack.com/api (테스트에서 바꾼다)
 	Client  *http.Client
 }
 
-// Post 는 글을 올리고 ts 를 돌려준다. threadTS 가 있으면 그 스레드의 답글이다.
-func (s *Slack) Post(ctx context.Context, text, threadTS string) (string, error) {
+// Token 은 봇 토큰을 조회한다(캐시 5분). 실패하면 오류만 돌려주고 값은 담지 않는다.
+func (s *Slack) Token(ctx context.Context) (string, error) {
+	if s.Bot == nil {
+		return "", fmt.Errorf("%w: Slack 봇 토큰 설정 없음", secret.ErrUnavailable)
+	}
+	return s.Bot.Get(ctx)
+}
+
+// Post 는 글을 올리고 ts 를 돌려준다. threadTS 가 있으면 그 스레드의 답글이다. token 이 비면 요청을 보내지 않는다.
+func (s *Slack) Post(ctx context.Context, token, text, threadTS string) (string, error) {
+	if token == "" {
+		return "", errors.New("slack: 토큰 없음(요청 미전송)")
+	}
 	body := map[string]string{"channel": s.Channel, "text": mask.Text(text)}
 	if threadTS != "" {
 		body["thread_ts"] = threadTS
@@ -42,7 +55,7 @@ func (s *Slack) Post(ctx context.Context, text, threadTS string) (string, error)
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
-	req.Header.Set("Authorization", "Bearer "+s.Token())
+	req.Header.Set("Authorization", "Bearer "+token)
 	c := s.Client
 	if c == nil {
 		c = &http.Client{Timeout: 5 * time.Second}

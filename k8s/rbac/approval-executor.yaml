@@ -1,0 +1,68 @@
+# 승인 실행 Lambda(L5)의 Kubernetes 권한(GIT, Argo 앱 incidentops 가 배포).
+# IAM 역할과의 연결: EKS access entry(사용자가 콘솔에서 만든다, CON)
+#   주체 = Terraform 출력 approval_executor_role_arn, kubernetesGroups = [incidentops-approval-executor], access policy 연결 없음.
+#   그래서 이 Lambda 의 Kubernetes 권한은 아래 두 Role 뿐이다.
+# 범위(승인 2026-12-20): 이 밖의 권한을 추가하지 않는다. ClusterRole 은 쓰지 않는다.
+# 각 객체에 namespace 를 직접 적는다(Argo 앱의 기본 네임스페이스는 monitoring 이고, kustomization 에 namespace 필드가 없다).
+---
+# parking-guardian: Pod 조회·삭제, 소유 관계 확인(ReplicaSet·Deployment 조회만)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: incidentops-approval-executor
+  namespace: parking-guardian
+  labels:
+    app.kubernetes.io/part-of: incidentops
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets", "deployments"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: incidentops-approval-executor
+  namespace: parking-guardian
+  labels:
+    app.kubernetes.io/part-of: incidentops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: incidentops-approval-executor
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: incidentops-approval-executor
+---
+# monitoring: Alertmanager API 조회(firing 확인, D36). 서비스 프록시 하나만(resourceNames 는 코드의 config.ALERTMANAGER_SERVICE 와 같아야 한다)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: incidentops-alertmanager-read
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: incidentops
+rules:
+  - apiGroups: [""]
+    resources: ["services/proxy"]
+    resourceNames: ["monitoring-alertmanager:9093"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: incidentops-alertmanager-read
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: incidentops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: incidentops-alertmanager-read
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: incidentops-approval-executor
