@@ -6,13 +6,17 @@
 # 만들지 않는 것: Kiro 비밀 값, EKS access entry(H16), 설치(kiro/install.sh)·Kiro 로그인·/etc/incidentops/kiro.json(사람이 SSM 세션에서),
 #                 인스턴스 시작·중지(콘솔/CLI)
 #
-# 권한(B1 범위, 결정 5). L5 호출·Slack/GitHub 비밀 읽기는 B2 에서 추가한다:
+# 권한(B1 + B2-1, 2026-12-23):
 #   S3 GetObject  state/open/*, incidents/*     ListBucket 증거 버킷(조건 없음: 없는 키를 403 이 아니라 404 로 받아야
 #                 approver.store.S3Store.get 이 "없음(None)" 으로 처리한다. Collector·L4·L5 와 같은 이유, V55)
 #   AmazonSSMManagedInstanceCore(AWS 관리형, 결정 2): SSM 에이전트 등록·Run Command·Session Manager.
 #                 이 정책에는 ssm:GetParameter(s) 가 리소스 * 로 들어 있다. 이 계정에서 IncidentOps 가 쓰는 Parameter 는 없고,
 #                 다른 Parameter(PG 가 쓰는 값 포함)도 읽을 수 있게 되는 한계가 있다 → B1_KIRO_HOST_TF_PLAN §10
-# 없는 것: S3 쓰기·삭제, sts:AssumeRole, eks:*, lambda:*, secretsmanager:*(B1), iam:PassRole
+#   lambda:InvokeFunction        L5 함수 하나(이름으로 ARN 고정. 함수가 아직 없어도 정책은 유효하다)
+#   secretsmanager:GetSecretValue Kiro Slack 비밀 하나(-?????? 접미사까지만). 값은 사용자가 콘솔에서 넣는다(State 에 없음)
+#   EKS: IAM 권한이 아니라 access entry(아래) + AmazonEKSViewPolicy 를 parking-guardian 네임스페이스에만
+# 없는 것: S3 쓰기·삭제, sts:AssumeRole, eks:*(IAM), 다른 Lambda·비밀, iam:PassRole
+# B7 로 미룬 것: Kiro GitHub App 비밀 읽기. config_pr_enabled=false 인 동안 코드가 읽지 않는다(prepare·publish 가 막음, 조회는 지연)
 
 locals {
   kiro_name = "${var.name_prefix}-kiro"
@@ -40,6 +44,19 @@ locals {
         Effect   = "Allow"
         Action   = ["s3:ListBucket"]
         Resource = [aws_s3_bucket.evidence.arn]
+      },
+      {
+        # Kiro 가 부르는 유일한 Lambda: L5(register_report·execute). 한정자 없는 ARN 하나(별칭·버전 호출 불가)
+        Sid      = "CallApprovalExecutorOnly"
+        Effect   = "Allow"
+        Action   = ["lambda:InvokeFunction"]
+        Resource = ["arn:${local.partition}:lambda:${local.region}:${local.account_id}:function:${local.approval_executor_name}"]
+      },
+      {
+        Sid      = "ReadOwnSecrets"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = [local.secret_arn.kiro_slack] # B7 에 kiro_github_app 추가
       },
     ]
   }
@@ -191,5 +208,28 @@ resource "aws_ssm_document" "kiro_run" {
       condition     = self.default_version == self.latest_version
       error_message = "SSM 문서 기본 버전이 최신 버전이 아니다. L4 가 검증하지 않은 옛 버전을 실행하게 된다."
     }
+  }
+}
+
+# ---------------------------------------------------------------- EKS 접근(B2-1, 2026-12-23 결정 1: TF-IO 관리)
+# Kiro 역할 → PG Dev 클러스터 읽기 전용. 범위는 parking-guardian 네임스페이스 하나(prepare 가 읽는 Deployment·ReplicaSet·Pod).
+# 사용자 이름은 기본값(역할 세션 포함)을 둔다: Audit Log 에서 실행 주체를 구분한다(H16). kubernetes_groups 는 주지 않는다.
+# 삭제 순서: PG cluster 보다 먼저(enable_kiro_host=false 로 함께 지워진다).
+resource "aws_eks_access_entry" "kiro" {
+  count         = var.enable_kiro_host ? 1 : 0
+  cluster_name  = local.pg_cluster_name
+  principal_arn = aws_iam_role.kiro[0].arn
+  type          = "STANDARD"
+}
+
+resource "aws_eks_access_policy_association" "kiro_view" {
+  count         = var.enable_kiro_host ? 1 : 0
+  cluster_name  = local.pg_cluster_name
+  principal_arn = aws_eks_access_entry.kiro[0].principal_arn
+  policy_arn    = "arn:${local.partition}:eks::aws:cluster-access-policy/AmazonEKSViewPolicy"
+
+  access_scope {
+    type       = "namespace"
+    namespaces = ["parking-guardian"]
   }
 }

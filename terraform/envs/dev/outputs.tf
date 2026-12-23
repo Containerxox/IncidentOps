@@ -47,7 +47,7 @@ output "kiro_instance_id" {
 }
 
 output "kiro_role_arn" {
-  description = "Kiro 인스턴스 역할. EKS access entry(H16, CON, view)의 주체"
+  description = "Kiro 인스턴스 역할. EKS access entry 는 이 스택이 만든다(kiro_host.tf, view·parking-guardian)"
   value       = var.enable_kiro_host ? aws_iam_role.kiro[0].arn : null
 }
 

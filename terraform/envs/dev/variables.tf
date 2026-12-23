@@ -64,12 +64,14 @@ variable "secret_names" {
     ops_agent_webhook = string # Ops Agent 웹훅 URL·서명 비밀. Collector 가 직접 읽는다
     slack_bot         = string # IncidentOps 봇 토큰. Collector·L4·L5 가 읽는다
     approver_app      = string # Approver GitHub App 키. L5 만 읽는다
+    kiro_slack        = string # Kiro Crew Slack 봇·App-level 토큰 {"token","app_token"}. Kiro 호스트만 읽는다(B2, 값은 사용자가 콘솔에서)
   })
   default = {
     collector_token   = "incidentops/dev/collector-token"
     ops_agent_webhook = "incidentops/dev/ops-agent-webhook"
     slack_bot         = "incidentops/dev/slack-bot"
     approver_app      = "incidentops/dev/approver-app"
+    kiro_slack        = "incidentops/dev/kiro-slack"
   }
 
   validation {
