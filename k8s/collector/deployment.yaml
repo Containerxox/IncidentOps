@@ -1,0 +1,89 @@
+# Evidence Collector(L3·L9). 단계 5-0(2026-12-23).
+# - 이미지: 레지스트리 없는 이름만 둔다. Config 의 Dev Argo 앱(PR-3a)이 kustomize.images 로 ECR 주소@sha256:<digest> 로 바꾼다
+#   (계정 ID 가 들어간 ECR 주소를 이 공개 저장소에 두지 않는다). 치환이 없으면 이미지 이름이 풀리지 않아 Pod 가 뜨지 않는다(안전한 실패).
+# - AWS 자격 증명: Pod Identity(TF-IO enable_collector, monitoring/incidentops-collector). 없으면 웹훅을 보내지 않는다(V98).
+# - Alertmanager 연결은 여기 없다. PR-3b(보류)에서만 연결한다.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: evidence-collector
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: evidence-collector
+    app.kubernetes.io/part-of: incidentops
+spec:
+  replicas: 1 # 상태(claim·cooldown)는 S3 에 있다. 동시 실행은 설계 대상이 아니다
+  revisionHistoryLimit: 3
+  strategy:
+    type: Recreate # 교체 중 두 Pod 가 같은 S3 상태를 동시에 다루지 않게 한다
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: evidence-collector
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: evidence-collector
+        app.kubernetes.io/part-of: incidentops
+    spec:
+      serviceAccountName: incidentops-collector
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 45 # 코드 ShutdownTimeout 30s 보다 길게
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532 # 토큰 Secret 파일을 그룹 65532 로 읽는다(defaultMode 0440)
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: collector
+          image: incidentops/collector
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: incidentops-collector-env
+          env:
+            # Config 의 Dev Argo 앱(PR-3a)이 kustomize.patches 로 값을 넣는다(D-1 (나)). 비어 있으면 Collector 가 시작을 거부한다.
+            - name: IO_SLACK_CHANNEL
+              value: ""
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+          resources:
+            # L9 측정: 대기 6.6~7.8MiB, 사건 10개 처리 뒤 12.0~17.7MiB. 증거 최대 2MiB(EvidenceTotalMax) × 작업자 2 를 감안해 한도를 둔다
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi # CPU 한도는 두지 않는다(PG 워크로드와 같은 관례, throttling 회피)
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: secrets
+              mountPath: /etc/incidentops # IO_SECRETS_DIR 기본값
+              readOnly: true
+      volumes:
+        - name: secrets
+          secret:
+            secretName: incidentops-collector-token
+            defaultMode: 0440 # 0400 이면 소유자(root)만 읽어 UID 65532 가 못 읽는다
+            items:
+              - key: token
+                path: collector-token # 코드가 읽는 파일 이름(cmd/collector/main.go secret("collector-token"))

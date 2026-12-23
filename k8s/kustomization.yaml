@@ -6,3 +6,10 @@ resources:
   - rules/incidentops-rules.yaml
   # 승인 실행 Lambda(L5) RBAC. L6 에서 추가(2026-12-20). 권한 범위는 파일 주석 참고
   - rbac/approval-executor.yaml
+  # Evidence Collector(단계 5-0, 2026-12-23). 이미지·Slack 채널은 Config 의 Dev Argo 앱이 주입한다(PR-3a)
+  - collector/serviceaccount.yaml
+  - collector/rbac.yaml
+  - collector/configmap.yaml
+  - collector/deployment.yaml
+  - collector/service.yaml
+  - collector/externalsecret.yaml

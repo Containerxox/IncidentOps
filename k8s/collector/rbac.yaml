@@ -1,0 +1,103 @@
+# Evidence Collector RBAC(읽기 전용). Collector 코드가 실제로 부르는 API 만 허용한다.
+# 근거: collector/internal/evidence/sources.go(KubeClient), collector.go, recovery.go.
+# 쓰기 동사, watch, secrets, configmaps 는 없다. 범위를 넓히기 전에 코드 호출 목록과 다시 대조한다.
+---
+# 대상 워크로드(parking-guardian): Deployment 상태, Pod 목록·로그, Event, KEDA ScaledObject
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: incidentops-collector-read
+  namespace: parking-guardian
+  labels:
+    app.kubernetes.io/part-of: incidentops
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list"]
+  - apiGroups: ["keda.sh"]
+    resources: ["scaledobjects"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: incidentops-collector-read
+  namespace: parking-guardian
+  labels:
+    app.kubernetes.io/part-of: incidentops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: incidentops-collector-read
+subjects:
+  - kind: ServiceAccount
+    name: incidentops-collector
+    namespace: monitoring
+---
+# 최근 변경 확인(changes 증거)과 복구 적용 확인: Argo CD Application 조회만
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: incidentops-collector-argo-read
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: incidentops
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: incidentops-collector-argo-read
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: incidentops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: incidentops-collector-argo-read
+subjects:
+  - kind: ServiceAccount
+    name: incidentops-collector
+    namespace: monitoring
+---
+# 클러스터 범위: 장애 Pod 가 있던 Node 조회, Karpenter NodePool 목록(karpenter-limit 증거)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: incidentops-collector-cluster-read
+  labels:
+    app.kubernetes.io/part-of: incidentops
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
+  - apiGroups: ["karpenter.sh"]
+    resources: ["nodepools"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: incidentops-collector-cluster-read
+  labels:
+    app.kubernetes.io/part-of: incidentops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: incidentops-collector-cluster-read
+subjects:
+  - kind: ServiceAccount
+    name: incidentops-collector
+    namespace: monitoring

@@ -1,0 +1,19 @@
+# Collector 환경변수(비밀·계정 ID 없음). 여기 없는 값은 코드 기본값(collector/internal/config/config.go Defaults)을 쓴다.
+# IO_SLACK_CHANNEL 은 이 저장소에 두지 않는다(D-1 (나)): Config 의 Dev Argo 앱이 Deployment 의 env 로 주입한다(PR-3a).
+# 환경변수, command, args 를 추가로 수집하는 설정은 넣지 않는다(C2·C4 제약).
+# 값을 바꾸면 Pod 가 자동으로 재시작하지 않는다. 바꾼 뒤에는 Deployment 재시작이 필요하다.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: incidentops-collector-env
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: evidence-collector
+    app.kubernetes.io/part-of: incidentops
+data:
+  IO_BUCKET: incidentops-evidence-yh
+  IO_LOG_GROUP: /incidentops/dev/evidence-summary
+  # Ops Agent 가 CloudWatch 로 읽기 전용 확인할 리소스 이름(이름만, URL·ARN·계정 ID 없음)
+  IO_AWS_RESOURCE_HINTS: "rds=pg-dev; sqs=pg-dev-judgement.fifo; sqs_dlq=pg-dev-judgement-dlq.fifo"
+  IO_WEBHOOK_AUTH: hmac # H8 에서 만든 Webhook 이 HMAC 방식이다
+  IO_NODE_JOURNAL: "false" # Config I8(노드 journal 수집) 전

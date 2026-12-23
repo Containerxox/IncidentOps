@@ -1,0 +1,17 @@
+# Alertmanager → Collector 수신 주소: http://evidence-collector.monitoring.svc:8080/v1/alerts (연결은 PR-3b, 보류 중)
+apiVersion: v1
+kind: Service
+metadata:
+  name: evidence-collector
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: evidence-collector
+    app.kubernetes.io/part-of: incidentops
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: evidence-collector
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
