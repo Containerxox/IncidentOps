@@ -27,7 +27,7 @@ variable "name_prefix" {
 # 수동 구성(CON/EXT) 리소스가 준비되기 전에는 켜지 않는다. 필요한 입력이 비어 있으면 아래 검증이 plan 을 막는다.
 # 끄면(false) 그 구성 요소의 리소스만 삭제된다. 증거 버킷과 로그 그룹은 끄는 대상이 아니다(유지).
 variable "enable_collector" {
-  description = "Collector 역할, Pod Identity 연결, ECR, 로그 스트림, ESO 인라인 정책(I11). PG Dev 클러스터가 있어야 한다."
+  description = "Collector 역할, Pod Identity 연결, 로그 스트림, ESO 인라인 정책(I11). ECR 은 이 스위치와 무관하게 상시 보존(P2). PG Dev 클러스터가 있어야 한다."
   type        = bool
   default     = false
 }

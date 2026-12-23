@@ -13,7 +13,7 @@ output "evidence_summary_log_group" {
 
 output "collector_ecr_repository_url" {
   description = "Collector 이미지 push 대상(L9)"
-  value       = var.enable_collector ? aws_ecr_repository.collector[0].repository_url : null
+  value       = aws_ecr_repository.collector.repository_url # 상시 보존(P2)
 }
 
 output "collector_role_arn" {
