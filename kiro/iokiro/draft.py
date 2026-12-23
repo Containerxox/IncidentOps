@@ -34,7 +34,7 @@ _LIST = {"cause_quotes": (1, 3, 600), "facts": (0, 8, 300), "assumptions": (0, 8
          "operator_tasks": (0, 6, 300), "dev_requests": (0, 6, 300)}
 _ACTION_TEXT = {"summary": 300, "why": 400, "impact": 400, "rollback": 400}
 _POD = re.compile(r"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$")
-TOP = {"assessment", *_TEXT, *_LIST, "evidence", "action", "root_cause_type", "hold_reason", "verification"}
+TOP = {"assessment", *_TEXT, *_LIST, "evidence", "action", "root_cause_type", "hold_reason", "verification", "risk"}
 ACTION = {"kind", "pod", "config_edits", *_ACTION_TEXT}
 
 
@@ -149,6 +149,16 @@ def validate(data: dict[str, Any], run: dict[str, Any], summary: str) -> Draft:
     kind = act["kind"]
     if not isinstance(kind, str) or kind not in KINDS:
         raise DraftError("action.kind 값이 허용 목록에 없다")
+    # 구조화된 위험 상태: AI 가 자료 안의 지시문을 찾았는지. 찾았으면 조치안을 낼 수 없다(게시 단계도 따로 막는다)
+    risk = data["risk"]
+    _keys(risk, {"instruction_found", "files"}, "risk")
+    found, rfiles = risk["instruction_found"], risk["files"]
+    if not isinstance(found, bool) or not isinstance(rfiles, list) or len(rfiles) > 6:
+        raise DraftError("risk 의 자료형이 다르다")
+    if any(not isinstance(f, str) or f not in files for f in rfiles) or found != bool(rfiles):
+        raise DraftError("risk.files 가 이번 사건의 파일 목록이나 instruction_found 와 맞지 않는다")
+    if found and kind != "none":
+        raise DraftError("자료에서 지시문을 찾았다고 했는데 조치안이 있다")
     for k, hi in _ACTION_TEXT.items():
         _text(act[k], 0 if kind == "none" else 5, hi, f"action.{k}")
     pod, edits = act["pod"], act["config_edits"]

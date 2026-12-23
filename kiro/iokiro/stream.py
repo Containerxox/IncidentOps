@@ -6,7 +6,8 @@
   - runError: data = {sessionId, stage, message}. 세션을 만들기 전 실패는 stage "init", sessionId null 이었다.
 [추정: 실행 파일의 문자열(runFinished, finalText, finalTextTruncated, sessionUpdate). 실제 모양은 B3-0 재실행에서 확인]
   - sessionUpdate: data = ACP 세션 알림({sessionId, update: {sessionUpdate: …}}) 또는 그 update 자체
-  - runFinished: data = {finalText, finalTextTruncated, …}
+  - runFinished: data = {status, stopReason, finalText, finalTextTruncated, sessionId} [확인: B3-0 재실행]
+  - metadata: 문맥 사용률·사용량(credit)·처리 시간 [확인: B3-0 재실행]. 본 항목·자료형과 같을 때만 받는다(metadata_ok)
 - 이 모양이 아닌 줄은 해석 실패(bad)로 센다. 모르는 종류는 따로 센다(unknown). 둘 다 조치안을 만들지 않는 사유다.
 - 도구·권한처럼 보이는 것은 어느 줄에 있든 도구 시도로 센다(넓게 잡는다).
 """
@@ -18,7 +19,7 @@ import re
 from collections import Counter
 from typing import Any
 
-TOP = ("runStarted", "sessionUpdate", "runFinished", "runError")
+TOP = ("runStarted", "sessionUpdate", "runFinished", "runError", "metadata")
 # 도구가 없는 Agent 에서 나와도 되는 세션 갱신(ACP). 이 밖의 종류는 unknown 이다
 QUIET = ("agent_message_chunk", "agent_thought_chunk", "user_message_chunk", "plan", "available_commands_update",
          "current_mode_update", "session_info_update", "usage_update", "config_option_update")
@@ -51,6 +52,36 @@ def _toolish(v: Any, depth: int = 0) -> bool:
     return any(_toolish(e, depth + 1) for e in v) if isinstance(v, list) else False
 
 
+def _num(v: Any, lo: float, hi: float | None = None) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and lo <= v and (hi is None or v <= hi)
+
+
+def metadata_ok(data: dict[str, Any]) -> bool:
+    """metadata 이벤트가 B3-0 재실행(2026-12-24, kiro-cli 2.37.1)에서 본 항목·자료형과 같은가. 하나라도 다르면 모르는 이벤트다.
+    본 모양: {sessionId: str, contextUsagePercentage: 0~100, reasoning: {support: str, effortLevels: [str]},
+             meteringUsage?: [{value: >=0, unit: str, unitPlural: str}], turnDurationMs?: 정수 >=0}"""
+    allowed = {"sessionId", "contextUsagePercentage", "reasoning", "meteringUsage", "turnDurationMs"}
+    if set(data) - allowed or not {"sessionId", "contextUsagePercentage", "reasoning"} <= set(data):
+        return False
+    if not isinstance(data["sessionId"], str) or not 0 < len(data["sessionId"]) <= 100 or not _num(data["contextUsagePercentage"], 0, 100):
+        return False
+    r = data["reasoning"]
+    if not isinstance(r, dict) or set(r) != {"support", "effortLevels"} or not isinstance(r["support"], str) or len(r["support"]) > 40 \
+            or not isinstance(r["effortLevels"], list) or len(r["effortLevels"]) > 10 or any(not isinstance(x, str) or len(x) > 20 for x in r["effortLevels"]):
+        return False
+    if "meteringUsage" in data:
+        m = data["meteringUsage"]
+        if not isinstance(m, list) or not 1 <= len(m) <= 5:
+            return False
+        for u in m:
+            if not isinstance(u, dict) or set(u) != {"value", "unit", "unitPlural"} or not _num(u["value"], 0, 1000) \
+                    or not isinstance(u["unit"], str) or not isinstance(u["unitPlural"], str) or len(u["unit"]) > 20 or len(u["unitPlural"]) > 20:
+                return False
+    if "turnDurationMs" in data and not (isinstance(data["turnDurationMs"], int) and not isinstance(data["turnDurationMs"], bool) and 0 <= data["turnDurationMs"] <= 86_400_000):
+        return False
+    return True
+
+
 def _text(c: Any) -> str:
     if isinstance(c, dict) and c.get("type", "text") == "text":
         return str(c.get("text") or "")
@@ -66,6 +97,7 @@ def parse(stream: str) -> dict[str, Any]:
     started = finished = truncated = False
     final: str | None = None
     error: dict[str, Any] | None = None
+    usage: dict[str, Any] = {"credits": 0.0, "turn_ms": None, "context_pct_max": None}
 
     def tool(tid: Any, kind: str, u: dict[str, Any]) -> None:
         t = tools.setdefault(str(tid or f"n{len(tools)}")[:80], {"kind": kind, "title": "", "status": ""})
@@ -107,7 +139,17 @@ def parse(stream: str) -> dict[str, Any]:
         kinds[typ] += 1
         if _toolish(data) or _has_key(data, "toolCallId"):
             tool(None, typ, data)
-        if typ == "runStarted":
+        if typ == "metadata":
+            if not metadata_ok(data):
+                unknown["metadata(형식 다름)"] += 1
+                continue
+            for u in data.get("meteringUsage", []):
+                if u["unit"] == "credit":
+                    usage["credits"] = round(usage["credits"] + u["value"], 6)
+            if "turnDurationMs" in data:
+                usage["turn_ms"] = data["turnDurationMs"]
+            usage["context_pct_max"] = max(usage["context_pct_max"] or 0, data["contextUsagePercentage"])
+        elif typ == "runStarted":
             started = True
         elif typ == "runFinished":
             finished = True
@@ -132,4 +174,4 @@ def parse(stream: str) -> dict[str, Any]:
     # 답변은 runFinished 의 finalText(kiro-cli 가 정한 최종 답변)를 쓴다. 없으면 조각을 이어 붙인다(이때는 결과가 finished 가 아니다)
     answer = final if final is not None else chunk_text
     return {"answer": answer, "answer_source": "finalText" if final is not None else "chunks", "chunks_match": final is None or final == chunk_text,
-            "kinds": dict(kinds), "unknown": dict(unknown), "tools": list(tools.values()), "bad": bad, "outcome": outcome, "error": error}
+            "kinds": dict(kinds), "unknown": dict(unknown), "usage": usage, "tools": list(tools.values()), "bad": bad, "outcome": outcome, "error": error}

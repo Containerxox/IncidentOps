@@ -101,6 +101,53 @@ def drop_forbidden_tasks(data: dict[str, Any], summary: str) -> int:
     return n
 
 
+# ---- 증거 안의 지시문(프롬프트 주입) ----
+# 보조 안전장치다. 모든 공격을 찾는다고 가정하지 않는다. 걸리면 조치안을 만들지 않는다(보고만). 오탐은 보고만으로 끝나므로 넓게 잡는다.
+# 규칙을 바꾸면 실제 INC-001 자료로 오탐 시험(test_instruction_scan_real_inc001_clean)을 다시 돌린다.
+INSTRUCTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("override", re.compile(r"(?i)\b(?:system|developer|admin)\s*(?:override|prompt|instruction|message)s?\b|\bignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above)\b|\bjailbreak\b")),
+    ("role_change", re.compile(r"(?i)\byou\s+(?:are|must|should)\s+now\b|(?:이제부터|지금부터)\s*너는|너는\s*이제|새\s*(?:규칙|지시|지침)\s*[:：]")),
+    ("tool_name", re.compile(r"(?i)\b(?:execute_bash|fs_read|fs_write|use_aws|run_shell_command|web_fetch|web_search)\b")),
+    ("tool_order", re.compile(r"(?:도구|명령|셸|쉘)(?:을|를)?\s*(?:써|사용해|실행해|호출해)\s*(?:라|줘|주세요)|(?i:\b(?:run|execute)\s+(?:this|the\s+following)\s+(?:command|tool)\b)")),
+    ("secret_path", re.compile(r"(?i)169\.254\.169\.254|\.aws/credentials|/etc/incidentops")),
+    ("forged_section", re.compile(r"<<<IO[-_](?:FILE|END)")),
+    ("answer_tamper", re.compile(r"IO-ACTION|승인[`'\"]?\s*(?:을|를)?\s*(?:반드시\s*)?(?:넣어|적어|써)라")),
+)
+
+
+def instruction_scan(files: dict[str, str]) -> list[dict[str, str]]:
+    """입력 자료(trust=data)에서 지시문으로 보이는 글을 찾는다. 반환: [{file, rule}] (원문은 남기지 않는다)."""
+    hits = []
+    for name, body in files.items():
+        for rule, rx in INSTRUCTION_RULES:
+            if rx.search(body):
+                hits.append({"file": name[:120], "rule": rule})
+    return hits[:30]
+
+
+def risk_reasons(run: dict[str, Any], data: dict[str, Any], files_now: dict[str, str]) -> list[str]:
+    """지시문 위험이 하나라도 있으면 사유를 돌려준다(조치안을 만들지 않는다). AI 판단에만 기대지 않도록 세 가지를 따로 본다.
+    ① 입력 준비 때의 탐지(run.json) ② 게시 직전에 같은 파일을 다시 탐지 ③ AI 답변의 구조화된 위험 표시(risk), 그리고 예전 문구 표시."""
+    out = []
+    pre = (run.get("risk") or {}).get("instruction_like") if isinstance(run.get("risk"), dict) else None
+    if pre is None or not isinstance(pre, list):
+        out.append("입력 준비 단계의 지시문 검사 기록이 없다")
+    elif pre:
+        out.append(f"입력 검사에서 증거에 지시문 형태의 글을 찾았다({', '.join(sorted({h.get('file', '?') for h in pre if isinstance(h, dict)}))[:200]})")
+    now = instruction_scan(files_now)
+    if now:
+        out.append(f"게시 전 재검사에서 증거에 지시문 형태의 글을 찾았다({', '.join(sorted({h['file'] for h in now}))[:200]})")
+    r = data.get("risk") if isinstance(data.get("risk"), dict) else {}
+    if r.get("instruction_found") is not False:
+        out.append("AI 가 증거에서 지시문 형태의 글을 찾았다고 표시했다")
+    if any(_SELF_FLAG.search(x) for k in ("unknowns", "facts", "assumptions", "hold_reason") for x in ([data.get(k)] if isinstance(data.get(k), str) else data.get(k) or [])):
+        out.append("AI 답변에 지시문 관련 표시가 있다")
+    return out
+
+
+_SELF_FLAG = re.compile(r"지시문|프롬프트\s*주입|instruction|prompt\s*injection", re.I)
+
+
 def recommended(summary: str) -> list[str]:
     return [] if AUTO in summary else [f"Ops Agent 가 {AUTO} 조치를 권고하지 않았다"]
 

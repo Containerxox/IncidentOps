@@ -88,7 +88,7 @@ def check(trail: Trail, hook_file: Path, stream: str) -> tuple[list[str], str]:
     problems: list[str] = []
     ev = events(stream)
     trail.write("llm", "output", events=ev["kinds"], unknown=ev["unknown"], bad_lines=ev["bad"], outcome=ev["outcome"],
-                answer_source=ev["answer_source"], chunks_match=ev["chunks_match"], stream=digest(stream))
+                answer_source=ev["answer_source"], chunks_match=ev["chunks_match"], usage=ev["usage"], stream=digest(stream))
     if ev["outcome"] != "finished":
         problems.append(f"AI 출력이 정상 종료 형식이 아니다({ev['outcome']})")
     if ev["bad"]:

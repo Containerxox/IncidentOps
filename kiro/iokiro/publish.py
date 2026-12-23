@@ -85,6 +85,9 @@ class Publisher:
         st = self._state("게시 전 사건 재확인")
         t.write("script", "result", check="link", outcome="recorded", task_id=run["task_id"], ssm_command_id=command_id(st))
         reasons += incident.not_actionable(st, run["occurrence"])
+        risk = policy.risk_reasons(run, d.data, self._files_now())  # 지시문 위험은 AI 판단과 별개로 코드가 막는다
+        t.write("script", "result", check="instruction", outcome="found" if risk else "none", reasons=risk)
+        reasons += risk
         if d.assessment != "match":
             reasons.append("현재 상태가 조사 결과와 다르거나 근거가 부족하다")
         elif kind == "none" and run.get("config_pr_off"):
@@ -108,6 +111,16 @@ class Publisher:
         resolved = st.get("status") != "open"
         text = report.render(run, d.data, now, plan=plan, reasons=reasons, resolved=resolved, pr_url=pr_url)
         return self._post(text, plan, resolved, st)
+
+    def _files_now(self) -> dict[str, str]:
+        """AI 에게 넘긴 자료 파일을 다시 읽는다(게시 직전 지시문 재검사용). 읽지 못한 파일은 검사 대상에서 빠지지 않게 표시한다."""
+        out = {}
+        for n in self.r.get("files", []):
+            try:
+                out[n] = (self.p.current / n).read_text(encoding="utf-8")
+            except (OSError, ValueError):
+                out[n] = "<<<IO_FILE 읽기 실패>>>"  # forged_section 규칙에 걸려 조치안을 막는다
+        return out
 
     def _state(self, purpose: str) -> dict[str, Any]:
         st = incident.read(self.t, self.c.store, self.r["state_key"], purpose)

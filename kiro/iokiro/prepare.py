@@ -216,6 +216,10 @@ def _collect(s: Settings, c: Any, paths: Paths, trail: Trail, req: dict[str, str
     run["runbooks"] = {n: hashlib.sha256(t.encode("utf-8")).hexdigest() for n, t in rb}
     files, more = _fit(rb, files)
     run["files"], run["missing_files"] = list(files), missing + more
+    # 보조 안전장치: 증거 안의 지시문으로 보이는 글(원문 없이 파일·규칙 이름만). 걸리면 게시 단계가 조치안을 만들지 않는다
+    run["risk"] = {"instruction_like": policy.instruction_scan(files)}
+    if run["risk"]["instruction_like"]:
+        trail.write("script", "result", check="instruction_scan", outcome="found", hits=run["risk"]["instruction_like"])
     run_text = json.dumps(run, ensure_ascii=False, indent=1)
     doc = build_input(rb, run_text, files)
     if len(doc.encode("utf-8")) > MAX_INPUT:
