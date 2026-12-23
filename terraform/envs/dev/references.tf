@@ -14,7 +14,7 @@ locals {
 
   # PG Dev 가 있어야 하는 구성 요소가 하나라도 켜졌을 때만 PG State 를 읽는다.
   # 그래서 PG Dev 를 지운 뒤에도 증거 버킷·로그 그룹만 남긴 IncidentOps 는 plan 할 수 있다.
-  need_pg = var.enable_collector || var.enable_approval_executor
+  need_pg = var.enable_collector || var.enable_approval_executor || var.enable_kiro_host
 }
 
 # network 스택 출력: vpc_id, private_app_subnet_ids

@@ -40,3 +40,18 @@ output "approval_executor_k8s_group" {
   description = "access entry 의 Kubernetes 그룹. k8s/rbac/approval-executor.yaml 의 RoleBinding subject 와 같아야 한다"
   value       = "incidentops-approval-executor"
 }
+
+output "kiro_instance_id" {
+  description = "Kiro 호스트. SSM Session Manager 접속 대상(설치·Kiro 로그인)"
+  value       = var.enable_kiro_host ? aws_instance.kiro[0].id : null
+}
+
+output "kiro_role_arn" {
+  description = "Kiro 인스턴스 역할. EKS access entry(H16, CON, view)의 주체"
+  value       = var.enable_kiro_host ? aws_iam_role.kiro[0].arn : null
+}
+
+output "kiro_ssm_document_name" {
+  description = "L4 가 부르는 SSM 문서(이 스택 소유)"
+  value       = var.enable_kiro_host ? aws_ssm_document.kiro_run[0].name : null
+}

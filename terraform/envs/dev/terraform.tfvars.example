@@ -6,7 +6,8 @@ pg_project_name = "parking-guardian" # PG bootstrap 의 project_name
 
 # 구성 요소별 활성화. 필요한 수동 구성이 끝난 뒤에만 true 로 바꾼다(L6 문서 §실습 순서).
 enable_collector         = false # PG Dev 클러스터 + Secrets(collector-token, ops-agent-webhook, slack-bot)
-enable_event_handler     = false # Agent Space + SSM 문서 + Kiro EC2
+enable_kiro_host         = false # PG Dev VPC·EKS. Kiro EC2·IAM·SG·SSM 문서(kiro_host.tf)
+enable_event_handler     = false # Agent Space + enable_kiro_host
 enable_approval_executor = false # PG Dev VPC·EKS + Slack·GitHub App
 
 # Slack(EXT). 채널·사용자·봇 ID 는 비밀이 아니다
@@ -16,8 +17,6 @@ enable_approval_executor = false # PG Dev VPC·EKS + Slack·GitHub App
 
 # L4(CON)
 # agent_space_id    = "<Agent Space ID>"
-# ssm_document_name = "<SSM 문서 이름>"
-# kiro_instance_id  = "i-0123456789abcdef0"
 
 # L5(EXT)
 # config_repo       = "<owner>/<repo>"
@@ -27,3 +26,8 @@ enable_approval_executor = false # PG Dev VPC·EKS + Slack·GitHub App
 # approval_executor_reserved_concurrency = 1
 # approval_executor_timeout_seconds      = 120
 # approval_executor_stale_seconds        = 300
+
+# Kiro 호스트. AMI 는 고정값(바꾸면 인스턴스 교체, 로그인 다시)
+# kiro_ami_id = "ami-0123456789abcdef0" # aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+# kiro_instance_type   = "m7i-flex.large"
+# kiro_root_volume_gib = 20

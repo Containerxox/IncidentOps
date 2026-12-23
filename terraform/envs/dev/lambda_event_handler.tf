@@ -1,11 +1,11 @@
-# 이벤트 처리 Lambda(L4, TF-IO). EventBridge 규칙과 호출 권한(리소스 정책)은 사용자가 콘솔에서 만든다(CON).
+# 이벤트 처리 Lambda(L4, TF-IO). Kiro 인스턴스·SSM 문서는 kiro_host.tf 를 직접 참조한다(enable_kiro_host 필요). EventBridge 규칙과 호출 권한(리소스 정책)은 사용자가 콘솔에서 만든다(CON).
 # 그래서 여기서는 aws_lambda_permission 을 만들지 않는다(콘솔이 추가한 권한이 drift 로 지워지지 않는다).
 # VPC 에 연결하지 않는다: 호출 대상(S3, DevOps Agent, SSM, Secrets Manager, Slack)이 모두 공개 엔드포인트다.
 #
 # 권한(L4 코드의 실제 호출):
 #   aidevops:ListJournalRecords, GetBacklogTask   지정 Agent Space 하나(GetBacklogTask: reference 매칭, 2026-12-23 R1)
 #   S3 Get/Put  state/open/*, unmatched/*     Put  incidents/*/agent/*     List  증거 버킷(조건 없음, 없는 키 404)
-#   ssm:SendCommand               지정 SSM 문서 + Kiro 인스턴스 하나
+#   ssm:SendCommand               이 스택의 SSM 문서 + 이 스택의 Kiro 인스턴스 하나
 #   secretsmanager:GetSecretValue Slack 봇 토큰
 #   logs                          자기 로그 그룹(스트림 생성·쓰기)
 # 없는 것: state/counter.json 쓰기, actions/ 접근, ListBacklogTasks·UpdateBacklogTask, ssm:GetCommandInvocation(코드가 호출하지 않는다)
@@ -52,8 +52,8 @@ locals {
         Effect = "Allow"
         Action = ["ssm:SendCommand"]
         Resource = [
-          "arn:${local.partition}:ssm:${local.region}:${local.account_id}:document/${var.ssm_document_name}",
-          "arn:${local.partition}:ec2:${local.region}:${local.account_id}:instance/${var.kiro_instance_id}",
+          "arn:${local.partition}:ssm:${local.region}:${local.account_id}:document/${local.kiro_ssm_document_name}",
+          "arn:${local.partition}:ec2:${local.region}:${local.account_id}:instance/${local.kiro_instance_id}",
         ]
       },
       {
@@ -116,8 +116,8 @@ resource "aws_lambda_function" "event_handler" {
     variables = {
       IO_BUCKET             = aws_s3_bucket.evidence.bucket
       IO_AGENT_SPACE_ID     = var.agent_space_id
-      IO_KIRO_INSTANCE_ID   = var.kiro_instance_id
-      IO_SSM_DOCUMENT       = var.ssm_document_name
+      IO_KIRO_INSTANCE_ID   = aws_instance.kiro[0].id           # kiro_host.tf 가 만든 인스턴스(수동 입력 없음)
+      IO_SSM_DOCUMENT       = aws_ssm_document.kiro_run[0].name # 같은 스택이 올린 검증된 문서(kiro/ssm/document.yaml)
       IO_SLACK_CHANNEL      = var.slack_channel_id
       IO_SLACK_TOKEN_SECRET = var.secret_names.slack_bot
     }

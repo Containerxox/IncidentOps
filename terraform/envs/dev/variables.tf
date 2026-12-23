@@ -33,7 +33,19 @@ variable "enable_collector" {
 }
 
 variable "enable_event_handler" {
-  description = "이벤트 처리 Lambda(L4). Agent Space, SSM 문서, Kiro EC2 가 준비된 뒤 켠다."
+  description = "이벤트 처리 Lambda(L4). Agent Space 가 준비되고 Kiro 호스트(enable_kiro_host)를 켠 뒤 켠다."
+  type        = bool
+  default     = false
+
+  validation {
+    # L4 는 이 스택이 만든 Kiro 인스턴스·SSM 문서를 직접 참조한다(수동 ID 변수 없음, 2026-12-23 결정 6)
+    condition     = !var.enable_event_handler || var.enable_kiro_host
+    error_message = "L4 를 켜려면 enable_kiro_host = true 여야 한다(Kiro EC2·SSM 문서를 먼저 만든다)."
+  }
+}
+
+variable "enable_kiro_host" {
+  description = "Kiro Crew 실행 호스트(EC2·IAM·SG·클러스터 SG 규칙·SSM 문서, kiro_host.tf). PG Dev VPC·EKS 가 있어야 한다. Collector·L5 와 따로 켜고 끈다."
   type        = bool
   default     = false
 }
@@ -90,27 +102,7 @@ variable "agent_space_id" {
   }
 }
 
-variable "ssm_document_name" {
-  description = "Kiro 호출용 SSM 문서 이름(CON). ssm:SendCommand 리소스."
-  type        = string
-  default     = ""
-
-  validation {
-    condition     = !var.enable_event_handler || can(regex("^[A-Za-z0-9_.-]{3,128}$", var.ssm_document_name))
-    error_message = "L4 를 켜려면 ssm_document_name 이 필요하다(SSM 문서를 먼저 만든다)."
-  }
-}
-
-variable "kiro_instance_id" {
-  description = "Kiro Crew EC2 인스턴스 ID(CON). ssm:SendCommand 대상."
-  type        = string
-  default     = ""
-
-  validation {
-    condition     = !var.enable_event_handler || can(regex("^i-[0-9a-f]{8,17}$", var.kiro_instance_id))
-    error_message = "L4 를 켜려면 kiro_instance_id(i-…)가 필요하다(Kiro EC2 를 먼저 만든다)."
-  }
-}
+# ssm_document_name·kiro_instance_id 변수는 없앴다(2026-12-23 결정 6): kiro_host.tf 의 리소스를 직접 참조한다.
 
 # ---------------------------------------------------------------- L5 입력(EXT)
 variable "approver_slack_user_ids" {
@@ -232,5 +224,39 @@ variable "log_retention_days" {
   validation {
     condition     = alltrue([for d in values(var.log_retention_days) : contains([1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365], d)])
     error_message = "보존 기간은 CloudWatch 허용 값(1,3,5,7,14,30,60,90,120,150,180,365) 중 하나."
+  }
+}
+
+# ---------------------------------------------------------------- Kiro 호스트(kiro_host.tf)
+variable "kiro_ami_id" {
+  description = "Kiro EC2 AMI(Amazon Linux 2023 표준 x86_64). 고정값(결정 4): 바꿀 때만 인스턴스가 교체된다. 조회: SSM 공개 파라미터 /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = !var.enable_kiro_host || can(regex("^ami-[0-9a-f]{8,17}$", var.kiro_ami_id))
+    error_message = "Kiro 호스트를 켜려면 kiro_ami_id(ami-…)가 필요하다."
+  }
+}
+
+variable "kiro_instance_type" {
+  description = "Kiro EC2 타입. 기본 m7i-flex.large(8GiB, D14). 메모리가 부족하면 xlarge(16GiB)만 허용한다(L8 결정 4, vCPU 쿼터 16)."
+  type        = string
+  default     = "m7i-flex.large"
+
+  validation {
+    condition     = contains(["m7i-flex.large", "m7i-flex.xlarge"], var.kiro_instance_type)
+    error_message = "kiro_instance_type 은 m7i-flex.large 또는 m7i-flex.xlarge 만 허용한다."
+  }
+}
+
+variable "kiro_root_volume_gib" {
+  description = "Kiro EC2 루트 EBS(gp3, 암호화) 크기 GiB. AL2023 기본 8GiB 로는 Kiro CLI·Crew·Python 설치가 빠듯하다 [추정]."
+  type        = number
+  default     = 20
+
+  validation {
+    condition     = var.kiro_root_volume_gib >= 10 && var.kiro_root_volume_gib <= 50 && floor(var.kiro_root_volume_gib) == var.kiro_root_volume_gib
+    error_message = "kiro_root_volume_gib 는 10~50 사이 정수."
   }
 }
