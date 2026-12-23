@@ -67,7 +67,8 @@ def _lines(run: dict[str, Any], d: dict[str, Any], now: dict[str, Any], plan: di
             out.append(f"- 검토용 PR(승인 대상 아님): {pr_url}")
     if d["operator_tasks"] or d["dev_requests"]:
         out += ["*6. 후속 작업*", *many(d["operator_tasks"], "운영자"), *many(d["dev_requests"], "개발팀")]
-    out.append("복구 여부는 Collector 가 확인해 이 스레드에 알린다.")
+    if not resolved:  # 이미 해소된 사건에는 앞으로 확인할 복구가 없다
+        out.append("복구 여부는 Collector 가 확인해 이 스레드에 알린다.")
     if plan:
         out.append(block(run["incident_id"], plan["kind"], plan["target"])[0])
     return out
