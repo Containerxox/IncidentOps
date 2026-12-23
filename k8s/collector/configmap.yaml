@@ -13,6 +13,8 @@ metadata:
 data:
   IO_BUCKET: incidentops-evidence-yh
   IO_LOG_GROUP: /incidentops/dev/evidence-summary
+  # kube-prometheus-stack 의 fullnameOverride 로 서비스 이름이 monitoring-prometheus 다(코드 기본값 monitoring-kube-prometheus-prometheus 와 다름, 3-7 INC-001 증거 4개 실패)
+  IO_PROMETHEUS_URL: http://monitoring-prometheus.monitoring.svc:9090
   # Ops Agent 가 CloudWatch 로 읽기 전용 확인할 리소스 이름(이름만, URL·ARN·계정 ID 없음)
   IO_AWS_RESOURCE_HINTS: "rds=pg-dev; sqs=pg-dev-judgement.fifo; sqs_dlq=pg-dev-judgement-dlq.fifo"
   IO_WEBHOOK_AUTH: hmac # H8 에서 만든 Webhook 이 HMAC 방식이다
