@@ -3,12 +3,12 @@
 # VPC 에 연결하지 않는다: 호출 대상(S3, DevOps Agent, SSM, Secrets Manager, Slack)이 모두 공개 엔드포인트다.
 #
 # 권한(L4 코드의 실제 호출):
-#   aidevops:ListJournalRecords   지정 Agent Space 하나
-#   S3 Get/Put  state/open/*, unmatched/*     Put  incidents/*/agent/*     List  state/open/
+#   aidevops:ListJournalRecords, GetBacklogTask   지정 Agent Space 하나(GetBacklogTask: reference 매칭, 2026-12-23 R1)
+#   S3 Get/Put  state/open/*, unmatched/*     Put  incidents/*/agent/*     List  증거 버킷(조건 없음, 없는 키 404)
 #   ssm:SendCommand               지정 SSM 문서 + Kiro 인스턴스 하나
 #   secretsmanager:GetSecretValue Slack 봇 토큰
 #   logs                          자기 로그 그룹(스트림 생성·쓰기)
-# 없는 것: state/counter.json 쓰기, actions/ 접근, GetBacklogTask(V41), ssm:GetCommandInvocation(코드가 호출하지 않는다)
+# 없는 것: state/counter.json 쓰기, actions/ 접근, ListBacklogTasks·UpdateBacklogTask, ssm:GetCommandInvocation(코드가 호출하지 않는다)
 
 locals {
   event_handler_zip = "${path.module}/${var.lambda_package_dir}/event_handler.zip"
@@ -20,7 +20,7 @@ locals {
         # 리소스 형식: arn:aws:aidevops:<region>:<account>:agentspace/<id> (Service Authorization Reference, 원문 재확인 V56)
         Sid      = "ReadInvestigationSummary"
         Effect   = "Allow"
-        Action   = ["aidevops:ListJournalRecords"]
+        Action   = ["aidevops:ListJournalRecords", "aidevops:GetBacklogTask"] # GetBacklogTask: Read, 리소스 agentspace 필수(작업 단위 리소스 없음)
         Resource = ["arn:${local.partition}:aidevops:${local.region}:${local.account_id}:agentspace/${var.agent_space_id}"]
       },
       {
@@ -39,11 +39,12 @@ locals {
         Resource = ["${aws_s3_bucket.evidence.arn}/incidents/*/agent/*"]
       },
       {
-        Sid       = "ListOpenStates"
-        Effect    = "Allow"
-        Action    = ["s3:ListBucket"]
-        Resource  = [aws_s3_bucket.evidence.arn]
-        Condition = { StringLike = { "s3:prefix" = ["state/open/", "state/open/*"] } }
+        # 없는 키 GetObject 가 403 이 아니라 404 가 되려면 조건 없는 ListBucket 이 필요하다(GetObject 에는 s3:prefix 가 없다).
+        # Collector 와 같은 문제·같은 해결(2026-12-23 3-7 E5, V55 실측). 늘어나는 범위는 이 버킷의 키 이름 목록뿐이다.
+        Sid      = "ListEvidenceBucket"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = [aws_s3_bucket.evidence.arn]
       },
       {
         # SendCommand 는 문서와 대상 인스턴스 둘 다 리소스로 평가된다. 둘 다 하나로 고정한다

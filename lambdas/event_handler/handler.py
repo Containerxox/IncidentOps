@@ -7,7 +7,7 @@ from typing import Any
 
 import boto3
 
-from ioevent import kiro, slack
+from ioevent import backlog, kiro, slack
 from ioevent.config import Config
 from ioevent.processor import Deps, Processor
 from ioevent.store import S3Store
@@ -25,6 +25,7 @@ def build(cfg: Config) -> Processor:
     deps = Deps(
         store=S3Store(boto3.client("s3"), cfg.bucket),
         journal=boto3.client("devops-agent"),
+        backlog=boto3.client("devops-agent", config=backlog.client_config()),
         ssm=boto3.client("ssm", config=kiro.client_config()),
         slack=poster,
     )

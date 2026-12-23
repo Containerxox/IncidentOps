@@ -3,7 +3,7 @@
 # 코드는 STS GetCallerIdentity 서명 URL 로 토큰을 직접 만들고 Endpoint·CA 는 환경변수로 받으므로 eks:DescribeCluster 가 필요 없다.
 #
 # 권한(L5 코드의 실제 호출):
-#   S3 Get/Put  actions/*, state/open/*     List  state/open/
+#   S3 Get/Put  actions/*, state/open/*     List  증거 버킷(조건 없음, 없는 키 404)
 #   secretsmanager:GetSecretValue  Approver GitHub App 키, Slack 봇 토큰
 #   logs   자기 로그 그룹(스트림 생성·쓰기)
 #   ec2    VPC 연결용 ENI 관리(아래 VpcNetworkInterfaces 설명)
@@ -25,11 +25,12 @@ locals {
         ]
       },
       {
-        Sid       = "ListOpenStates"
-        Effect    = "Allow"
-        Action    = ["s3:ListBucket"]
-        Resource  = [aws_s3_bucket.evidence.arn]
-        Condition = { StringLike = { "s3:prefix" = ["state/open/", "state/open/*"] } }
+        # 없는 키 GetObject 가 403 이 아니라 404 가 되려면 조건 없는 ListBucket 이 필요하다(GetObject 에는 s3:prefix 가 없다).
+        # Collector 와 같은 문제·같은 해결(2026-12-23 3-7 E5, V55 실측). 늘어나는 범위는 이 버킷의 키 이름 목록뿐이다.
+        Sid      = "ListEvidenceBucket"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = [aws_s3_bucket.evidence.arn]
       },
       {
         Sid      = "ReadOwnSecrets"

@@ -27,6 +27,8 @@ class Config:
     clock_skew_seconds: int = 120  # [가정] 조사 생성 시각과 사건 생성 시각 비교 허용 오차
     hint_window_seconds: int = 180  # [가정] 시간 근접 "후보 표시" 창(±3분). 연결 근거로는 쓰지 않는다
     unmatched_claim_seconds: int = 300  # 미매칭 Slack 게시 선점 만료
+    reference_system: str = "Event Channel"  # [확인: 2026-12-23 실측] Webhook 으로 만든 작업의 reference.system
+    reference_max_delay_seconds: int = 300  # R4: Webhook 전송 완료 뒤 이 시간 안에 만들어진 작업만 reference 로 연결
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Config":
@@ -64,4 +66,5 @@ class Config:
             clock_skew_seconds=num("IO_CLOCK_SKEW_SECONDS", 120, 0),
             hint_window_seconds=num("IO_HINT_WINDOW_SECONDS", 180, 0),
             unmatched_claim_seconds=num("IO_UNMATCHED_CLAIM_SECONDS", 300, 30),
+            reference_max_delay_seconds=num("IO_REFERENCE_MAX_DELAY_SECONDS", 300, 1),
         )

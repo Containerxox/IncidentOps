@@ -6,7 +6,11 @@
   report 선점 뒤 Lambda 가 죽거나 결과 기록에 실패하면 report=requested 가 남고, Collector 감시 루프(report_timeout)가 알린다.
 
 Kiro 실행 조건(모두 충족, 선점 직전 최신 상태로 다시 확인)
-  강한 매칭(webhook_id) · Completed · 요약 조회·저장 성공 · 요약에 다른 INC 없음 · reopen_count == 0 · report 없음
+  강한 매칭(webhook_id 또는 reference_id) · Completed · 요약 조회·저장 성공 · 요약에 다른 INC 없음 · reopen_count == 0 · report 없음
+  (해소된 사건도 원인 보고는 한다. 복구 실행은 L5 가 status open 이 아니면 거부한다, SAFETY R2-3)
+  reference_id 는 **연결하는 순간** 사건이 열려 있어야 한다(종료된 사건에 새 조사를 붙이지 않는다).
+reference_id(2026-12-23 R1~R4): 연결 근거가 아예 없을 때만 GetBacklogTask 를 1회 부른다. 조회 실패·조건 불충족은 모두
+"연결하지 않음"(fail closed)이며 예외를 던지지 않는다. 미매칭 경로에는 SSM 호출이 없다.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
-from . import events, journal, kiro, mask, matching, timeutil
+from . import backlog, events, journal, kiro, mask, matching, timeutil
 from . import state as st_mod
 from .config import Config
 from .store import Precondition, Store, Unavailable
@@ -62,6 +66,7 @@ class Deps:
     slack: Any  # .post(text) -> ts
     now: Callable[[], datetime] = timeutil.now
     sleep: Callable[[float], None] = time.sleep
+    backlog: Any = None  # boto3 devops-agent 클라이언트(GetBacklogTask, 짧은 시간 제한). 없으면 reference 매칭을 하지 않는다
 
 
 class Processor:
@@ -83,6 +88,8 @@ class Processor:
             return {"result": "foreign_agent_space"}
         states = st_mod.load_open(self.d.store)  # 오류면 예외(Lambda 재시도)
         m = matching.find(ev, states, self.cfg.clock_skew_seconds)
+        if m.kind == matching.NONE and m.reference_allowed:
+            m = self._by_reference(ev, states)
         emit(logging.INFO, "매칭 결과", task_id=ev.task_id, status=ev.status, kind=m.kind, incident_id=m.incident_id,
              reason=m.reason)
         if m.kind == matching.STRONG:
@@ -92,13 +99,25 @@ class Processor:
             m = matching.Match(matching.NONE, reason="갱신 직전 다시 확인한 결과 연결 조건이 바뀌었다")
         return self._unlinked(ev, m, states)
 
+    def _by_reference(self, ev: events.InvestigationEvent, states: list[tuple[str, dict[str, Any]]]) -> matching.Match:
+        """연결 근거가 없을 때만. 조회 실패는 연결하지 않는다(다음 상태 이벤트가 다시 조회한다)."""
+        try:
+            task = backlog.fetch_task(self.d.backlog, ev.agent_space_id, ev.task_id)
+        except backlog.BacklogUnavailable as e:
+            emit(logging.WARNING, "reference 조회 실패: 연결하지 않는다", task_id=ev.task_id, reason=e.reason)
+            return matching.Match(matching.NONE, reason=f"reference 조회 실패({e.reason})")
+        return matching.by_reference(ev, task, states, agent_space_id=self.cfg.agent_space_id,
+                                     reference_system=self.cfg.reference_system,
+                                     skew_seconds=self.cfg.clock_skew_seconds,
+                                     max_delay_seconds=self.cfg.reference_max_delay_seconds)
+
     # ---- 강한 매칭 ----
     def _linked(self, ev: events.InvestigationEvent, m: matching.Match) -> dict[str, Any] | None:
         def link(st: dict[str, Any]) -> bool:
             self._recheck(st, ev, m, allow_unlinked=True)
             changed = False
             if st.get("task_id") in (None, ""):
-                st["task_id"], st["match_method"] = ev.task_id, matching.METHOD_WEBHOOK_ID
+                st["task_id"], st["match_method"] = ev.task_id, m.method
                 changed = True
             changed |= st_mod.update_investigation_event(st, ev)
             kind = STATUS_NOTICE.get(ev.status)
@@ -122,11 +141,24 @@ class Processor:
             raise st_mod.Abort("사건이 바뀌었다(새 INC)")
         tid = st.get("task_id")
         if tid in (None, ""):
-            if not allow_unlinked or st.get("webhook_response_id") != ev.task_id:
-                raise st_mod.Abort("웹훅 응답 ID 가 더 이상 같지 않다")
+            if not allow_unlinked:
+                raise st_mod.Abort("조사가 연결되지 않았다")
+            if m.method == matching.METHOD_WEBHOOK_ID:
+                if st.get("webhook_response_id") != ev.task_id:
+                    raise st_mod.Abort("웹훅 응답 ID 가 더 이상 같지 않다")
+            elif m.method == matching.METHOD_REFERENCE_ID:
+                # 최신 상태로 reference 조건 전체를 다시 본다(읽은 뒤 사건이 닫히거나 Webhook 이 재시도됐을 수 있다)
+                probs = matching.reference_problems(
+                    ev, m.task or {}, st, agent_space_id=self.cfg.agent_space_id,
+                    reference_system=self.cfg.reference_system, skew_seconds=self.cfg.clock_skew_seconds,
+                    max_delay_seconds=self.cfg.reference_max_delay_seconds)
+                if probs:
+                    raise st_mod.Abort("reference 조건이 더 이상 맞지 않다: " + "; ".join(probs)[:200])
+            else:
+                raise st_mod.Abort("연결 방법을 알 수 없다")
         elif tid != ev.task_id:
             raise st_mod.Abort("다른 조사가 이미 연결됐다")
-        elif st.get("match_method") != matching.METHOD_WEBHOOK_ID:
+        elif st.get("match_method") not in matching.TRUSTED_METHODS:
             raise st_mod.Abort("연결 방법을 신뢰할 수 없다")
 
     def _notice(self, key: str, m: matching.Match, ev: events.InvestigationEvent, kind: str, detail: str) -> None:
@@ -312,7 +344,8 @@ class Processor:
 
     @staticmethod
     def _unmatched_text(ev: events.InvestigationEvent, reason: str, cands: list[dict[str, Any]], key: str) -> str:
-        src = {"body": "본문 언급", "time": "시간 근접", "task_id": "기존 연결", "webhook_id": "웹훅 응답 ID"}
+        src = {"body": "본문 언급", "time": "시간 근접", "task_id": "기존 연결", "webhook_id": "웹훅 응답 ID",
+               "reference": "작업 reference"}
         seen, parts = set(), []
         for c in cands:
             label = f"{c.get('incident_id')}({src.get(str(c.get('source')), c.get('source'))}"

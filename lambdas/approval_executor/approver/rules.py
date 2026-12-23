@@ -12,6 +12,7 @@ from . import actions, config, timeutil
 from .slack import ts_key
 from .state import obj
 
+TRUSTED_MATCH_METHODS = ("webhook_id", "reference_id")
 _EXACT_PHRASE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]{0,62}) 승인$")
 
 
@@ -20,8 +21,10 @@ _EXACT_PHRASE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]{0,62}) 승인$")
 def r1(st: dict[str, Any]) -> list[str]:
     out: list[str] = []
     task = st.get("task_id")
-    if st.get("match_method") != "webhook_id":
-        out.append("R1: 조사 연결 방법이 webhook_id 가 아니다(자동 복구 금지)")
+    # 2026-12-23 R2: L4 의 reference_id(GetBacklogTask reference 9개 조건, docs/L4_REFERENCE_MATCHING_PLAN.md)도 확정 연결로 인정.
+    # 그 밖(body·time·없음)은 계속 거부한다. 아래 조건(조사 ID·완료 이벤트·보고 요청·발생 번호)과 다른 규칙은 그대로다.
+    if st.get("match_method") not in TRUSTED_MATCH_METHODS:
+        out.append("R1: 조사 연결 방법이 webhook_id·reference_id 가 아니다(자동 복구 금지)")
     if not isinstance(task, str) or not task:
         out.append("R1: 확정된 조사 ID 가 없다")
     ie = obj(st, "investigation_event")
