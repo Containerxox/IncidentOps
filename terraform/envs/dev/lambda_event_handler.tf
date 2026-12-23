@@ -114,12 +114,15 @@ resource "aws_lambda_function" "event_handler" {
   # 비밀값이 아니라 이름·ID 만 넣는다(State 와 콘솔에 보인다)
   environment {
     variables = {
-      IO_BUCKET             = aws_s3_bucket.evidence.bucket
-      IO_AGENT_SPACE_ID     = var.agent_space_id
-      IO_KIRO_INSTANCE_ID   = aws_instance.kiro[0].id           # kiro_host.tf 가 만든 인스턴스(수동 입력 없음)
-      IO_SSM_DOCUMENT       = aws_ssm_document.kiro_run[0].name # 같은 스택이 올린 검증된 문서(kiro/ssm/document.yaml)
-      IO_SLACK_CHANNEL      = var.slack_channel_id
-      IO_SLACK_TOKEN_SECRET = var.secret_names.slack_bot
+      IO_BUCKET           = aws_s3_bucket.evidence.bucket
+      IO_AGENT_SPACE_ID   = var.agent_space_id
+      IO_KIRO_INSTANCE_ID = aws_instance.kiro[0].id           # kiro_host.tf 가 만든 인스턴스(수동 입력 없음)
+      IO_SSM_DOCUMENT     = aws_ssm_document.kiro_run[0].name # 같은 스택이 올린 검증된 문서(kiro/ssm/document.yaml)
+      # 안 B(2026-12-23): 이 apply 가 올린 버전 번호를 고정해 보낸다. 콘솔에서 기본 버전을 바꾸거나 새 버전을 만들어도 L4 는 이 번호만 실행한다.
+      # 문서를 고치면 latest_version 이 바뀌어 같은 apply 에서 L4 설정도 갱신된다(postcondition 은 기본 == 최신을 함께 확인)
+      IO_SSM_DOCUMENT_VERSION = aws_ssm_document.kiro_run[0].latest_version
+      IO_SLACK_CHANNEL        = var.slack_channel_id
+      IO_SLACK_TOKEN_SECRET   = var.secret_names.slack_bot
     }
   }
 

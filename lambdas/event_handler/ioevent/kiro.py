@@ -45,12 +45,12 @@ class Result:
     code: str = ""
 
 
-def send(client: Any, *, instance_id: str, document: str, timeout_seconds: int, parameters: dict[str, list[str]],
-         comment: str, sleep: Callable[[float], None] = time.sleep) -> Result:
+def send(client: Any, *, instance_id: str, document: str, document_version: str, timeout_seconds: int,
+         parameters: dict[str, list[str]], comment: str, sleep: Callable[[float], None] = time.sleep) -> Result:
     for attempt in range(1, MAX_SEND_ATTEMPTS + 1):
         try:
             resp = client.send_command(
-                InstanceIds=[instance_id], DocumentName=document, Parameters=parameters,
+                InstanceIds=[instance_id], DocumentName=document, DocumentVersion=document_version, Parameters=parameters,
                 TimeoutSeconds=timeout_seconds, Comment=comment[:100])
             cid = ((resp or {}).get("Command") or {}).get("CommandId", "")
             return Result(SENT, attempt, command_id=str(cid))

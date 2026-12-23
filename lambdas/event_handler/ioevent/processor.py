@@ -241,6 +241,7 @@ class Processor:
         # ---- 여기부터 예외를 던지지 않는다 ----
         try:
             res = kiro.send(self.d.ssm, instance_id=self.cfg.kiro_instance_id, document=self.cfg.ssm_document,
+                            document_version=self.cfg.ssm_document_version,
                             timeout_seconds=self.cfg.ssm_timeout_seconds,
                             parameters={"IncidentId": [m.incident_id], "StateKey": [m.key], "RequestId": [rid],
                                         "TaskId": [ev.task_id], "SummaryKey": [summary_key]},

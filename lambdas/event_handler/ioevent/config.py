@@ -19,7 +19,10 @@ class Config:
     bucket: str  # 증거 버킷(state/·incidents/·unmatched/)
     agent_space_id: str  # 이 Agent Space 의 이벤트만 처리한다
     kiro_instance_id: str  # SSM 대상 Kiro Crew EC2
-    ssm_document: str  # Kiro 호출용 SSM 문서(H14, 콘솔 생성)
+    ssm_document: str  # Kiro 호출용 SSM 문서(TF-IO aws_ssm_document.kiro_run)
+    # 실행할 문서 버전 번호(안 B, 2026-12-23). Terraform 이 검증해 올린 latest_version 을 넣는다.
+    # $DEFAULT·$LATEST 는 받지 않는다: 콘솔에서 기본 버전을 바꾸거나 새 버전을 만들어도 L4 는 이 번호만 실행한다
+    ssm_document_version: str
     slack_channel: str  # INC 매칭 실패만 직접 게시하는 채널
     slack_token_secret: str  # IncidentOps 봇 토큰이 든 Secrets Manager 이름
     ssm_timeout_seconds: int = 600  # [가정] 이 시간 안에 시작하지 못하면 SSM 이 실행하지 않는다(최소 30)
@@ -54,11 +57,17 @@ class Config:
                 raise ConfigError(f"{name} 는 {minimum} 이상이어야 한다")
             return n
 
+        def version(raw: str) -> str:
+            if not re.fullmatch(r"[1-9][0-9]{0,8}", raw):
+                raise ConfigError("IO_SSM_DOCUMENT_VERSION 은 문서 버전 번호(1 이상 정수)여야 한다($DEFAULT·$LATEST 불가)")
+            return raw
+
         return cls(
             bucket=req("IO_BUCKET"),
             agent_space_id=req("IO_AGENT_SPACE_ID"),
             kiro_instance_id=req("IO_KIRO_INSTANCE_ID"),
             ssm_document=req("IO_SSM_DOCUMENT"),
+            ssm_document_version=version(req("IO_SSM_DOCUMENT_VERSION")),
             slack_channel=req("IO_SLACK_CHANNEL"),
             slack_token_secret=req("IO_SLACK_TOKEN_SECRET"),
             ssm_timeout_seconds=num("IO_SSM_TIMEOUT_SECONDS", 600, 30),
