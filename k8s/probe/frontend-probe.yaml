@@ -1,0 +1,27 @@
+# Frontend HTTP 확인(Blackbox Probe). IncidentOps 규칙 http-probe(rules/incidentops-rules.yaml)가 이 결과를 쓴다:
+#   io:workload_fault:raw{fault_class="http-probe"} = (max(probe_success{job="incidentops-frontend"}) == 0) + 1 → 경보 IOFrontendProbeFailed(for 2m)
+# 그래서 jobName 은 규칙의 job 값과 반드시 같아야 한다(바꾸면 규칙도 같이 바꾼다. 시험: rules/tests/incidentops-rules.test.yaml 의 series 도 같은 job·instance).
+# 요청은 Blackbox Exporter(Config 저장소 argocd/envs/dev/apps/blackbox-exporter.yaml, ClusterIP)가 대신 보낸다. Prometheus 는 30초마다
+#   GET http://blackbox-exporter.monitoring.svc:9115/probe?module=http_2xx&target=<대상> 을 부른다.
+# 대상은 클러스터 내부 Frontend Service 다. ALB·인증서·DNS 장애는 이 확인으로 잡지 못한다(한계).
+# 경로 / 를 고른 이유: Nginx 가 실제로 돌려주는 페이지(readiness 는 /healthz 라 정적 파일 문제를 놓칠 수 있다).
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: incidentops-frontend
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: incidentops
+spec:
+  jobName: incidentops-frontend
+  prober:
+    url: blackbox-exporter.monitoring.svc:9115
+    scheme: http
+    path: /probe
+  module: http_2xx
+  interval: 30s
+  scrapeTimeout: 10s # Exporter 모듈 타임아웃(5s)보다 길게
+  targets:
+    staticConfig:
+      static:
+        - http://frontend.parking-guardian.svc:8080/

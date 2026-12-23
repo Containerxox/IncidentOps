@@ -13,3 +13,5 @@ resources:
   - collector/deployment.yaml
   - collector/service.yaml
   - collector/externalsecret.yaml
+  # Frontend Blackbox Probe(단계 5, 2026-12-23). Exporter 는 Config 저장소의 blackbox-exporter 앱
+  - probe/frontend-probe.yaml
