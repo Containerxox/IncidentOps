@@ -1,5 +1,5 @@
 #!/opt/incidentops/venv/bin/python -I
-# 설치용: 권한 설정(agent.json)과 지침(reporter.md)을 Agent 설정 파일 하나로 합친다. 사용법: io-agent <agent.json> <reporter.md>
+# 설치용: Agent 설정(agent/incidentops-remediator.json)과 지침(prompts/remediator.md)을 파일 하나로 합친다. 사용법: io-agent <agent.json> <prompt.md>
 import json
 import sys
 

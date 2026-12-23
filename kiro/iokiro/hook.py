@@ -1,10 +1,10 @@
-"""Kiro Crew 도구 Hook(preToolUse·postToolUse). LLM 이 쓴 도구를 요청별 JSON Lines 파일에 남긴다.
+"""kiro-cli 도구 Hook(preToolUse·postToolUse). 이 Agent 에는 도구가 없으므로, 불리면 그 자체가 이상 신호다.
 
-- 시도(pre)와 결과(post)를 따로 적는다. 권한 규칙이 거부한 도구는 시도 없이 결과만 오고 경로도 없다 [확인: 0.16.1].
-  거부된 경로는 Crew 대화 기록과 대조해 채운다(audit.reconcile).
+- preToolUse 는 기록한 뒤 **항상 종료 코드 2 로 막는다**(도구 목록 비우기·자동 승인 끄기 다음의 세 번째 방어).
+  기록에 실패해도 막는다. kiro-cli 는 preToolUse 의 종료 코드 2 를 "도구 차단"으로 처리한다 [추정: 문서, B3-0 에서 확인].
+- postToolUse 가 불렸다면 도구가 실제로 실행된 것이다. 기록만 하고(0) 감사 대조(audit.check)에서 문제로 남긴다.
 - 파일 본문·도구 출력은 저장하지 않고 크기와 SHA-256 만 남긴다. 나머지는 쓰기 전에 마스킹한다.
-- 이 파일은 LLM 과 같은 OS 사용자가 쓴다. 그래서 단독 증거가 아니다(DESIGN §5-5). LLM 의 쓰기 도구는 이 경로에 쓸 수 없다.
-- pre 기록에 실패하면 종료 코드 2 로 도구를 막는다. 기록되지 않은 도구 사용을 줄이기 위해서다.
+- 이 파일은 LLM 과 같은 OS 사용자가 쓴다. 그래서 단독 증거가 아니다(DESIGN §5-5).
 """
 
 from __future__ import annotations
@@ -24,7 +24,6 @@ HOOK_DIR = "/var/lib/iokiro/hook"
 _RID = re.compile(r"^rq-[0-9a-f]{16}$")
 _BODY = {"content", "text", "file_text", "new_str", "old_str", "newStr", "oldStr", "diff", "command_output"}
 MAX_ARG = 500
-DENIED = re.compile(r"^\W*(?:message\W+)?(?:Blocked by a permission rule|The user rejected this tool call)")
 
 
 def digest(v: Any) -> dict[str, Any]:
@@ -61,12 +60,11 @@ def record(ev: dict[str, Any], ids: dict[str, Any]) -> dict[str, Any]:
         "session_id": mask.cut(str(ev.get("session_id") or ev.get("session_key") or ""), 120),
         "tool": mask.cut(str(ev.get("tool_name") or ""), 120), "args": clean(ev.get("tool_input")),
     }
-    if phase == "result":
-        r = ev.get("tool_response")
-        body = str(r.get("output") or "") if isinstance(r, dict) else str(r or "")
-        # 거부된 도구에는 success 값이 없고 거부 문구만 온다 [확인: 0.16.1]. 확실한 표시가 없으면 returned(응답만 받음)로 둔다.
-        out["outcome"] = "denied" if DENIED.search(body[:400]) else "returned"
-        out["result"] = digest(r)
+    if phase == "attempt":
+        out["outcome"] = "blocked"  # main 이 종료 코드 2 로 막는다
+    elif phase == "result":
+        out["outcome"] = "ran"  # 막았는데도 결과가 왔다 = 도구가 실행됐다
+        out["result"] = digest(ev.get("tool_response"))
     return out
 
 
@@ -89,10 +87,12 @@ def main(stdin: Any = None, current: str = CURRENT, hook_dir: str = HOOK_DIR) ->
         rid = str(ids.get("request_id") or "")
         name = rid if _RID.match(rid) else "unbound"
         write(os.path.join(hook_dir, name + ".jsonl"), record(ev, ids))
-        return 0
     except Exception as e:  # noqa: BLE001 - 원문을 남기지 않고 종류만 알린다
         print(f"감사 기록 실패({type(e).__name__})", file=sys.stderr)
-        return 0 if phase == "posttooluse" else 2
+    if phase == "posttooluse":
+        return 0
+    print("IncidentOps: 이 Agent 는 도구를 쓸 수 없다. 받은 자료만으로 JSON 답변을 작성한다.", file=sys.stderr)  # kiro-cli 가 AI 에게 돌려준다 [추정]
+    return 2
 
 
 if __name__ == "__main__":

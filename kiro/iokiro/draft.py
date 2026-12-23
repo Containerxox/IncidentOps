@@ -3,6 +3,7 @@
 - 답변은 데이터로만 쓴다. 셸 명령, 파일 경로, URL, 코드로 쓰지 않는다.
 - 모든 항목이 있어야 하고 정해지지 않은 항목은 거부한다(자료형, 길이, 개수, 중복 키 포함).
 - 근거: 원인 문장은 조사 요약에 실제로 있어야 하고, 증거 파일은 이번 사건의 파일 목록에 있어야 한다.
+- Kiro 복구 Runbook: 근본 원인 유형이 그 조치를 허용해야 하고(policy.RUNBOOK), 조치가 없으면 보류 사유가 있어야 한다.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from approver import actions, config
+
+from . import policy
 
 MAX_ANSWER = 40_000
 MAX_EDITS = 5
@@ -31,7 +34,7 @@ _LIST = {"cause_quotes": (1, 3, 600), "facts": (0, 8, 300), "assumptions": (0, 8
          "operator_tasks": (0, 6, 300), "dev_requests": (0, 6, 300)}
 _ACTION_TEXT = {"summary": 300, "why": 400, "impact": 400, "rollback": 400}
 _POD = re.compile(r"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$")
-TOP = {"assessment", *_TEXT, *_LIST, "evidence", "action"}
+TOP = {"assessment", *_TEXT, *_LIST, "evidence", "action", "root_cause_type", "hold_reason", "verification"}
 ACTION = {"kind", "pod", "config_edits", *_ACTION_TEXT}
 
 
@@ -166,6 +169,20 @@ def validate(data: dict[str, Any], run: dict[str, Any], summary: str) -> Draft:
         raise DraftError("판단이 일치(match)가 아닌데 조치안이 있다")
     if kind != "none" and kind not in run["allowed_actions"]:
         raise DraftError(f"이 사건에 허용되지 않은 조치다({kind})")
+
+    # Kiro 복구 Runbook 조건(결정 1: Ops Agent 권고와 Runbook 을 모두 만족해야 한다. Agent 권고는 policy 가 따로 본다)
+    cause = data["root_cause_type"]
+    if not isinstance(cause, str) or cause not in policy.ROOT_CAUSES:
+        raise DraftError("root_cause_type 값이 허용 목록에 없다")
+    hold = _text(data["hold_reason"], 0, 300, "hold_reason")
+    _text(data["verification"], 0 if kind == "none" else 5, 300, "verification")
+    if (kind == "none") != bool(hold.strip()):
+        raise DraftError("조치가 없으면 보류 사유가 있어야 하고, 조치가 있으면 보류 사유가 없어야 한다")
+    why_rb = policy.runbook_problem(str(run.get("fault_class")), kind, cause)
+    if why_rb:
+        raise DraftError(why_rb)
+    if (cause == "code_defect" or (kind == "pod_delete" and cause == "memory_leak")) and not data["dev_requests"]:
+        raise DraftError("코드 결함·메모리 누수는 개발팀 요청이 있어야 한다(임시 완화만으로 끝내지 않는다)")
 
     texts = _strings(data)
     if any(actions.MARK in s for s in texts):

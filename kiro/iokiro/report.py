@@ -8,6 +8,10 @@ from approver import actions, mask
 
 LIMIT = 3_900  # Slack 은 메시지 하나를 4,000자 이하로 권장한다
 _VERDICT = {"match": "일치", "mismatch": "불일치", "unknown": "판단 불가"}
+# Kiro 복구 Runbook 의 근본 원인 유형(policy.ROOT_CAUSES)을 사람이 읽는 말로
+CAUSE = {"config_regression": "설정 회귀(최근 Config 변경)", "config_error": "설정 값 오류", "memory_leak": "메모리 누수(코드)", "code_defect": "코드 결함",
+         "recovered_waiting": "원인 해소 뒤 재시작 대기", "process_hung": "프로세스 멈춤", "registry_or_permission": "레지스트리·권한 문제",
+         "dependency": "의존 서비스 장애", "capacity": "용량·한도", "unclassified": "분류하지 못함"}
 
 
 def block(inc: str, kind: str, target: dict[str, str]) -> tuple[str, str]:
@@ -48,14 +52,17 @@ def _lines(run: dict[str, Any], d: dict[str, Any], now: dict[str, Any], plan: di
            "*3. Kiro 요약과 현재 상태 비교*", f"- 요약: {line(d['cause_summary'], n)}",
            f"- 조사 결과와 비교: {_VERDICT[d['assessment']]}. {line(d['assessment_reason'], n)}",
            f"- 장애 당시: {line(d['state_then'], n)}", f"- 현재({now['checked_at']} 조회): {line(d['state_now'], n)}",
+           f"- 근본 원인 유형(Kiro Runbook 분류): {CAUSE[d['root_cause_type']]}",
            "*4. 판단 근거*", *(f"- {line(e['file'], 90)}: {line(e['fact'], n)}" for e in d["evidence"][:items]),
            *many(d["facts"], "확인"), *many(d["assumptions"], "추정"), *many(d["unknowns"], "확인 못 함")]
     if plan:
         out += ["*5. 승인 대상(실행 예정, 아직 실행하지 않음)*", *(f"- {x}" for x in plan["detail"]), f"- 이유: {line(a['why'], n)}",
-                f"- 예상 영향: {line(a['impact'], n)}", f"- 롤백(별도 승인 필요): {line(a['rollback'], n)}",
+                f"- 예상 영향: {line(a['impact'], n)}", f"- 복구 확인 기준: {line(d['verification'], n)}", f"- 롤백(별도 승인 필요): {line(a['rollback'], n)}",
                 "- 승인 방법: 승인 대상 확인 메시지가 올라온 뒤 이 스레드에 아래 문구를 그대로 입력", f"`{run['workload']} 승인`"]
     else:
         out += ["*5. 승인 대상*", "- 없음(보고 전용). 이유: " + line("; ".join(reasons) or "자동 실행할 수 있는 권고 조치가 없다", max(n, 300))]
+        if d["hold_reason"].strip():
+            out.append(f"- Kiro 보류 사유: {line(d['hold_reason'], n)}")
         if pr_url:
             out.append(f"- 검토용 PR(승인 대상 아님): {pr_url}")
     if d["operator_tasks"] or d["dev_requests"]:

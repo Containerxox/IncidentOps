@@ -1,0 +1,28 @@
+{
+  "name": "incidentops-remediator",
+  "description": "IncidentOps: 표준 입력으로 받은 사건 자료와 Kiro 복구 Runbook 만으로 복구안 보고서를 JSON 답변으로 낸다. 도구 없음",
+  "prompt": "설치할 때 prompts/remediator.md 의 내용으로 바뀐다(bin/io-agent)",
+  "tools": [],
+  "allowedTools": [],
+  "toolsSettings": {},
+  "mcpServers": {},
+  "includeMcpJson": false,
+  "resources": [],
+  "permissions": {
+    "rules": [
+      { "capability": "shell", "effect": "deny" },
+      { "capability": "mcp", "effect": "deny" },
+      { "capability": "web_fetch", "effect": "deny" },
+      { "capability": "web_search", "effect": "deny" },
+      { "capability": "subagent", "effect": "deny" },
+      { "capability": "skill", "effect": "deny" },
+      { "capability": "power", "effect": "deny" },
+      { "capability": "fs_write", "effect": "deny" },
+      { "capability": "fs_read", "effect": "deny", "match": ["**"] }
+    ]
+  },
+  "hooks": {
+    "preToolUse": [{ "matcher": "*", "command": "/opt/incidentops/bin/io-hook" }],
+    "postToolUse": [{ "matcher": "*", "command": "/opt/incidentops/bin/io-hook" }]
+  }
+}

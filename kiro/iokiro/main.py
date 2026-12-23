@@ -66,7 +66,7 @@ def main(argv: list[str]) -> int:
             d = json.loads(sys.stdin.buffer.read(MAX_INPUT).decode("utf-8", "replace"))
             pub = Publisher(s, c, paths)
             try:
-                out = pub.run(d["crew"], d["transcript"])
+                out = pub.run(d["ai"], d["stream"])
             finally:
                 if hasattr(pub, "t") and pub.t.path.exists():
                     emit(step="audit", **audit.summary(pub.t.path))

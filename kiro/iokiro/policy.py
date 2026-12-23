@@ -24,6 +24,30 @@ SCOPE: dict[str, dict[str, Any]] = {
     "http-probe": {"pod": False, "images": ("frontend",), "kinds": ("Deployment",)},
 }
 AUTO = "[승인 후 자동 실행]"
+# Kiro 복구 Runbook(kiro/runbooks/<장애>.md 의 "복구 분기" 표)의 코드 사본. 장애 -> 조치 -> 그 조치를 허용하는 근본 원인 유형.
+# SCOPE·L5 보다 넓히지 않는다(좁히기만 한다). 표와 같은지 시험이 확인한다(test_runbook_table_equals_code).
+ROOT_CAUSES = ("config_regression", "config_error", "memory_leak", "code_defect", "recovered_waiting", "process_hung",
+               "registry_or_permission", "dependency", "capacity", "unclassified")
+RUNBOOK: dict[str, dict[str, tuple[str, ...]]] = {
+    "image-pull": {"config_pr": ("config_regression",)},
+    "oom": {"pod_delete": ("memory_leak",), "config_pr": ("config_regression",)},
+    "crash": {"pod_delete": ("recovered_waiting",), "config_pr": ("config_regression",)},
+    "not-ready": {"pod_delete": ("process_hung",), "config_pr": ("config_regression",)},
+    "rollout-stalled": {"config_pr": ("config_regression",)},
+    "keda-max": {"config_pr": ("config_error",)},
+    "keda-error": {"config_pr": ("config_error",)},
+    "karpenter-limit": {"config_pr": ("config_error",)},
+    "http-probe": {"config_pr": ("config_regression",)},
+}
+
+
+def runbook_problem(fault_class: str, kind: str, cause: str) -> str | None:
+    """Kiro Runbook 이 이 장애·근본 원인에 이 조치를 허용하는가. 허용이면 None."""
+    if kind == "none":
+        return None
+    if cause not in RUNBOOK.get(fault_class, {}).get(kind, ()):
+        return f"Kiro Runbook 이 {fault_class} 장애의 근본 원인 {cause} 에 {kind} 를 허용하지 않는다"
+    return None
 _LEAK = re.compile(r"누수")
 _MEMORY = re.compile(r"memory", re.I)
 _LONG_NUMBER = re.compile(r"[0-9]{9,}")
@@ -81,9 +105,12 @@ def recommended(summary: str) -> list[str]:
     return [] if AUTO in summary else [f"Ops Agent 가 {AUTO} 조치를 권고하지 않았다"]
 
 
-def pod_action(key: dict[str, Any], name: str, objs: dict[str, Any], summary: str) -> tuple[list[str], dict[str, str] | None]:
-    """(거부 사유, L5 조치 대상). objs = 지금 조회한 Pod·ReplicaSet·Deployment·Pod 목록."""
+def pod_action(key: dict[str, Any], name: str, objs: dict[str, Any], summary: str, cause: str = "") -> tuple[list[str], dict[str, str] | None]:
+    """(거부 사유, L5 조치 대상). objs = 지금 조회한 Pod·ReplicaSet·Deployment·Pod 목록. cause = Kiro 가 고른 근본 원인 유형."""
     bad = recommended(summary)
+    why_rb = runbook_problem(str(key.get("fault_class")), "pod_delete", cause)
+    if why_rb:
+        bad.append(why_rb)
     pod = objs.get("pod")
     if pod is None:
         return bad + ["초안의 Pod 가 지금 없다(이미 교체됐거나 다른 이름)"], None
@@ -94,7 +121,10 @@ def pod_action(key: dict[str, Any], name: str, objs: dict[str, Any], summary: st
     if name not in summary or not uid or uid not in summary:
         bad.append("Ops Agent 가 지정한 복구 대상(Pod 이름·UID)과 현재 Pod 가 다르다")
     t = {"pod": name, "uid": uid, "reason": reason}
-    problems, _, _ = rules.pod_problems(pod, objs.get("rs"), objs.get("dep"), t, key, objs.get("pods") or [])
+    problems, _, info = rules.pod_problems(pod, objs.get("rs"), objs.get("dep"), t, key, objs.get("pods") or [])
+    if cause == "recovered_waiting" and info.get("ready_others", 0) > 0:
+        # Runbook: 원인이 해소돼 재시작 대기만 남은 경우는 처리할 Ready Pod 가 하나도 없을 때만 삭제한다(있으면 기다린다)
+        bad.append("다른 Ready Pod 가 있어 재시작 대기를 줄이려고 삭제할 이유가 없다(Runbook)")
     why = actions.allowed(key, "pod_delete")
     bad += problems + ([why] if why else [])
     return bad, None if bad else t
@@ -114,10 +144,13 @@ def apply_edits(base: str, edits: list[dict[str, str]]) -> str:
     return out
 
 
-def config_action(key: dict[str, Any], base: str, head: str, summary: str) -> tuple[list[str], list[str]]:
-    """(거부 사유, 확인한 변경 요약). 병합 규칙은 L5 의 manifests.relation 을 그대로 쓴다."""
+def config_action(key: dict[str, Any], base: str, head: str, summary: str, cause: str = "") -> tuple[list[str], list[str]]:
+    """(거부 사유, 확인한 변경 요약). 병합 규칙은 L5 의 manifests.relation 을 그대로 쓴다. cause = Kiro 가 고른 근본 원인 유형."""
     app = argo_app(key)
     bad = recommended(summary)
+    why_rb = runbook_problem(str(key.get("fault_class")), "config_pr", cause)
+    if why_rb:
+        bad.append(why_rb)
     path = config.EDITABLE_FILE[app]
     if path.rsplit("/overlays/", 1)[1] not in summary:
         bad.append("Ops Agent 의 권고에 이 Config 파일이 없다")

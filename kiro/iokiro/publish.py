@@ -32,7 +32,7 @@ class Publisher:
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.s, self.c, self.p, self.sleep, self.clock = s, c, paths, sleep, clock
 
-    def run(self, crew: dict[str, Any], transcript: str) -> dict[str, Any]:
+    def run(self, ai: dict[str, Any], stream: str) -> dict[str, Any]:
         run = read_json(self.p.current / "run.json")
         if run is None:
             raise Stop("준비된 요청이 없다")
@@ -43,7 +43,7 @@ class Publisher:
             raise Stop("이미 게시 단계를 시작한 요청이다")
         write_json(mark, {"step": "publishing", "at": timeutil.iso(timeutil.now())})
         try:
-            out = self._run(crew, transcript)
+            out = self._run(ai, stream)
         except Exception as e:
             self.t.write("script", "result", check="publish", outcome="stopped", reason=str(e) if isinstance(e, (Stop, CallError)) else type(e).__name__)
             raise
@@ -51,14 +51,14 @@ class Publisher:
         self.t.write("script", "result", check="publish", outcome=out["result"], report_ts=out["report_ts"], action_id=out.get("action_id"))
         return out
 
-    def _run(self, crew: dict[str, Any], transcript: str) -> dict[str, Any]:
+    def _run(self, ai: dict[str, Any], stream: str) -> dict[str, Any]:
         run, t = self.r, self.t
-        agent = crew.get("agent")
-        t.write("llm", "session", exit_code=crew.get("exit_code"), status=crew.get("status"), credits=crew.get("credits"), wall_s=crew.get("wall_s"),
-                slot=crew.get("slot"), agent=agent.get("name") if isinstance(agent, dict) else None)
-        reasons, read, answer = audit.reconcile(t, self.p.hook / f"{run['request_id']}.jsonl", transcript)
-        if crew.get("exit_code") != 0 or crew.get("status") != "done":
-            raise Stop(f"Crew 실행이 정상으로 끝나지 않았다(종료 코드 {crew.get('exit_code')})")
+        t.write("llm", "session", **{k: ai.get(k) for k in ("agent", "exit_code", "status", "wall_s", "systemd_result", "input", "stdout_bytes", "stderr_tail")})
+        reasons, answer = audit.check(t, self.p.hook / f"{run['request_id']}.jsonl", stream)
+        if ai.get("status") == "tool_approval":
+            raise Stop("AI 가 도구 승인을 요청해 kiro-cli 가 멈췄다(자동 승인 꺼짐). 이 Agent 에는 도구가 없어야 한다")
+        if ai.get("exit_code") != 0 or ai.get("status") != "done":
+            raise Stop(f"AI 실행이 정상으로 끝나지 않았다({ai.get('status')}, 종료 코드 {ai.get('exit_code')})")
         summary = (self.p.current / "in/summary.md").read_text(encoding="utf-8")
         now = json.loads((self.p.current / "in/now.json").read_text(encoding="utf-8"))
         try:
@@ -70,9 +70,6 @@ class Publisher:
         dropped = policy.drop_forbidden_tasks(d.data, summary)
         t.write("script", "result", check="draft", outcome="accepted", assessment=d.assessment, action=kind, dropped_tasks=dropped)
 
-        need = {"run.json", "in/summary.md", "in/now.json", *(e["file"] for e in d.data["evidence"])}
-        if need - read:
-            reasons.append("AI 가 읽지 않은 자료를 근거로 썼다")
         st = self._state("게시 전 사건 재확인")
         t.write("script", "result", check="link", outcome="recorded", task_id=run["task_id"], ssm_command_id=command_id(st))
         reasons += incident.not_actionable(st, run["occurrence"])
@@ -85,9 +82,9 @@ class Publisher:
         pr_url = ""
         if kind != "none" and not reasons:
             if kind == "pod_delete":
-                reasons, plan = self._pod(st, d.action, summary)
+                reasons, plan = self._pod(st, d.action, summary, d.data["root_cause_type"])
             else:
-                reasons, plan, pr_url = self._config(st, d.action, summary)
+                reasons, plan, pr_url = self._config(st, d.action, summary, d.data["root_cause_type"])
             st = self._state("게시 직전 사건 재확인")  # PR 검사를 기다리는 동안 사건이 바뀔 수 있다
             late = incident.not_actionable(st, run["occurrence"])
             if late:
@@ -108,7 +105,7 @@ class Publisher:
         return st
 
     # ---- 조치안 ----
-    def _pod(self, st: dict[str, Any], act: dict[str, Any], summary: str) -> tuple[list[str], Plan | None]:
+    def _pod(self, st: dict[str, Any], act: dict[str, Any], summary: str, cause: str) -> tuple[list[str], Plan | None]:
         k, name, t, key = self.c.kube, act["pod"], self.t, obj(st, "key")
         objs: dict[str, Any] = {}
         try:
@@ -122,7 +119,7 @@ class Publisher:
             objs["pods"] = t.call("eks", "list_pods", config.TARGET_NAMESPACE, "다른 Ready Pod 확인", k.list_pods)
         except KubeError:
             return ["현재 Pod 상태를 확인하지 못했다"], None
-        bad, target = policy.pod_action(key, name, objs, summary)
+        bad, target = policy.pod_action(key, name, objs, summary, cause)
         if bad or target is None:
             return bad, None
         others = rules.pod_problems(objs["pod"], objs.get("rs"), objs.get("dep"), target, key, objs["pods"])[2]["ready_others"]
@@ -130,7 +127,7 @@ class Publisher:
                     "detail": [f"Pod 삭제 1건(UID 조건부): {config.TARGET_NAMESPACE}/{name}", f"UID {target['uid']} · 현재 장애 사유 {target['reason']}",
                                f"같은 Deployment 의 다른 Ready Pod {others}개"]}
 
-    def _config(self, st: dict[str, Any], act: dict[str, Any], summary: str) -> tuple[list[str], Plan | None, str]:
+    def _config(self, st: dict[str, Any], act: dict[str, Any], summary: str, cause: str) -> tuple[list[str], Plan | None, str]:
         run, t, gh, key, main_ref = self.r, self.t, self.c.github, obj(st, "key"), config.BASE_BRANCH
         cfg = run.get("config")
         if not self.s.config_pr_enabled or not cfg:
@@ -140,7 +137,7 @@ class Publisher:
             head_text = policy.apply_edits(base, act["config_edits"])
         except ValueError as e:
             return [str(e)], None, ""
-        bad, changes = policy.config_action(key, base, head_text, summary)
+        bad, changes = policy.config_action(key, base, head_text, summary, cause)
         t.write("script", "result", check="config_edits", outcome="rejected" if bad else "accepted", problems=bad, changes=changes)
         if bad:
             return bad, None, ""
