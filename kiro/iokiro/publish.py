@@ -25,6 +25,14 @@ from .settings import Paths, Settings, read_json, write_json
 CHECK_WAIT = 480  # check-render 를 기다리는 시간(초) [가정]
 CHECK_EVERY = 15
 Plan = dict[str, Any]
+# 실패 종류별 멈춤 사유(launch.status_of). 모두 보고서·조치안을 만들지 않는다
+STOPS = {
+    "tool_approval": "AI 가 도구 승인을 요청해 kiro-cli 가 멈췄다(자동 승인 꺼짐). 이 Agent 에는 도구가 없어야 한다",
+    "init_failed": "AI 세션을 시작하지 못했다(초기화 실패). 질문은 모델로 가지 않았다",
+    "ai_error": "AI 실행 중 kiro-cli 가 오류로 끝났다",
+    "output_invalid": "AI 출력(stream-json)을 해석할 수 없다",
+    "incomplete": "AI 출력이 끝나지 않았거나 답변이 잘렸다",
+}
 
 
 class Publisher:
@@ -53,12 +61,16 @@ class Publisher:
 
     def _run(self, ai: dict[str, Any], stream: str) -> dict[str, Any]:
         run, t = self.r, self.t
-        t.write("llm", "session", **{k: ai.get(k) for k in ("agent", "exit_code", "status", "wall_s", "systemd_result", "input", "stdout_bytes", "stderr_tail")})
+        t.write("llm", "session", **{k: ai.get(k) for k in ("agent", "exit_code", "status", "outcome", "wall_s", "systemd_result", "input",
+                                                             "stdout_bytes", "stderr_tail", "diag")})
         reasons, answer = audit.check(t, self.p.hook / f"{run['request_id']}.jsonl", stream)
-        if ai.get("status") == "tool_approval":
-            raise Stop("AI 가 도구 승인을 요청해 kiro-cli 가 멈췄다(자동 승인 꺼짐). 이 Agent 에는 도구가 없어야 한다")
-        if ai.get("exit_code") != 0 or ai.get("status") != "done":
-            raise Stop(f"AI 실행이 정상으로 끝나지 않았다({ai.get('status')}, 종료 코드 {ai.get('exit_code')})")
+        status = ai.get("status")
+        if status in STOPS:
+            raise Stop(STOPS[status])
+        if ai.get("exit_code") != 0 or status != "done":
+            raise Stop(f"AI 실행이 정상으로 끝나지 않았다({status}, 종료 코드 {ai.get('exit_code')})")
+        if audit.events(stream)["outcome"] != "finished":  # launch 가 done 이라고 해도 출력이 정상 종료 형식이 아니면 쓰지 않는다
+            raise Stop("AI 출력이 정상 종료 형식이 아니다")
         summary = (self.p.current / "in/summary.md").read_text(encoding="utf-8")
         now = json.loads((self.p.current / "in/now.json").read_text(encoding="utf-8"))
         try:

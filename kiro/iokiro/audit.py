@@ -18,6 +18,7 @@ from typing import Any, Callable, TypeVar
 
 from approver import http, mask, timeutil
 
+from . import stream as stream_mod
 from .hook import digest
 
 T = TypeVar("T")
@@ -79,67 +80,23 @@ class Trail:
 
 # ---- AI 출력: kiro-cli stream-json 과 Hook 기록 ----
 # 이 Agent 에는 도구가 하나도 없다(결정 2). 그래서 도구 이벤트나 Hook 기록이 하나라도 있으면 문제로 본다.
-_TOOLISH = re.compile(r"tool|permission", re.I)
-
-
-def _update(d: dict[str, Any]) -> dict[str, Any]:
-    p = d.get("params") if isinstance(d.get("params"), dict) else d
-    return p.get("update") if isinstance(p.get("update"), dict) else p
-
-
-def _has_key(v: Any, key: str, depth: int = 0) -> bool:
-    if depth > 6:
-        return False
-    if isinstance(v, dict):
-        return key in v or any(_has_key(e, key, depth + 1) for e in v.values())
-    return any(_has_key(e, key, depth + 1) for e in v) if isinstance(v, list) else False
-
-
-def events(stream: str) -> dict[str, Any]:
-    """kiro-cli `--output-format stream-json` 출력(ACP 이벤트, 한 줄에 JSON 하나)을 해석한다.
-
-    [가정] 이벤트 이름은 ACP 의 sessionUpdate(agent_message_chunk, tool_call, tool_call_update …)다. B3-0 에서 실제 출력으로 확인한다.
-    모르는 이벤트는 세기만 하고, 도구·권한처럼 보이는 이벤트는 모두 도구 시도로 센다(넓게 잡는다).
-    """
-    kinds: Counter[str] = Counter()
-    tools: dict[str, dict[str, Any]] = {}
-    text: list[str] = []
-    bad = 0
-    for line in stream.splitlines():
-        if not line.strip():
-            continue
-        try:
-            d = json.loads(line)
-        except ValueError:
-            bad += 1
-            continue
-        if not isinstance(d, dict):
-            bad += 1
-            continue
-        u = _update(d)
-        kind = str(u.get("sessionUpdate") or u.get("type") or d.get("method") or d.get("type") or "?")[:60]
-        kinds[kind] += 1
-        if _TOOLISH.search(kind) or _has_key(d, "toolCallId"):
-            tid = str(u.get("toolCallId") or f"n{len(tools)}")[:80]
-            t = tools.setdefault(tid, {"kind": kind, "title": "", "status": ""})
-            t["title"] = str(u.get("title") or u.get("name") or t["title"])[:120]
-            t["status"] = str(u.get("status") or t["status"])[:30]
-        elif kind == "agent_message_chunk":
-            c = u.get("content")
-            if isinstance(c, dict) and c.get("type", "text") == "text":
-                text.append(str(c.get("text") or ""))
-            elif isinstance(c, str):
-                text.append(c)
-    return {"answer": "".join(text), "kinds": dict(kinds), "tools": list(tools.values()), "bad": bad}
+events = stream_mod.parse  # 해석 규칙은 stream.py(launch 와 같은 규칙)
 
 
 def check(trail: Trail, hook_file: Path, stream: str) -> tuple[list[str], str]:
     """AI 출력을 감사 기록으로 옮기고 (문제, 답변)을 돌려준다. 문제가 있으면 조치안을 만들지 않는다(보고만)."""
     problems: list[str] = []
     ev = events(stream)
-    trail.write("llm", "output", events=ev["kinds"], bad_lines=ev["bad"], stream=digest(stream))
-    if ev["bad"] or not ev["kinds"]:
-        problems.append("AI 출력 형식을 해석할 수 없다")
+    trail.write("llm", "output", events=ev["kinds"], unknown=ev["unknown"], bad_lines=ev["bad"], outcome=ev["outcome"],
+                answer_source=ev["answer_source"], chunks_match=ev["chunks_match"], stream=digest(stream))
+    if ev["outcome"] != "finished":
+        problems.append(f"AI 출력이 정상 종료 형식이 아니다({ev['outcome']})")
+    if ev["bad"]:
+        problems.append(f"AI 출력에 해석할 수 없는 줄이 있다({ev['bad']}줄)")
+    if not ev["chunks_match"]:
+        problems.append("AI 의 최종 답변(finalText)이 답변 조각과 다르다")
+    if ev["unknown"]:
+        problems.append(f"AI 출력에 모르는 이벤트가 있다({', '.join(sorted(ev['unknown'])[:5])})")
     hooks: list[dict[str, Any]] = []
     try:
         hooks = [json.loads(x) for x in hook_file.read_text(encoding="utf-8").splitlines() if x.strip()]
