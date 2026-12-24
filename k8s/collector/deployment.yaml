@@ -2,7 +2,7 @@
 # - 이미지: 레지스트리 없는 이름만 둔다. Config 의 Dev Argo 앱(PR-3a)이 kustomize.images 로 ECR 주소@sha256:<digest> 로 바꾼다
 #   (계정 ID 가 들어간 ECR 주소를 이 공개 저장소에 두지 않는다). 치환이 없으면 이미지 이름이 풀리지 않아 Pod 가 뜨지 않는다(안전한 실패).
 # - AWS 자격 증명: Pod Identity(TF-IO enable_collector, monitoring/incidentops-collector). 없으면 웹훅을 보내지 않는다(V98).
-# - Alertmanager 연결은 여기 없다. PR-3b(보류)에서만 연결한다.
+# - Alertmanager 연결은 여기 없다. Config 저장소의 PR-3b(platform/monitoring/values-dev.yaml)가 연결한다.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -47,8 +47,13 @@ spec:
                 name: incidentops-collector-env
           env:
             # Config 의 Dev Argo 앱(PR-3a)이 kustomize.patches 로 값을 넣는다(D-1 (나)). 비어 있으면 Collector 가 시작을 거부한다.
+            # Config 의 패치가 env 의 0번 자리를 바꾸므로 항상 맨 앞에 둔다.
             - name: IO_SLACK_CHANNEL
               value: ""
+            # 임시(PR-3b 실환경 시험 동안만, 2026-12-24): 해소 뒤 12시간 안의 재발은 같은 사건으로 보고 새 유료 조사를 시작하지 않는다.
+            # 사건 키(워크로드+장애 유형)별 제한이며 전체 조사 횟수의 상한이 아니다. 시험이 끝나면 이 두 줄을 지워 코드 기본값 30분으로 되돌린다.
+            - name: IO_COOLDOWN
+              value: "12h"
           readinessProbe:
             httpGet:
               path: /healthz
