@@ -13,7 +13,7 @@ import (
 // 사건 상태 JSON 형식(schema 1). L4 이벤트 처리 Lambda(Python)도 같은 객체를 읽고 쓴다.
 // 형식을 바꾸면 testdata/state_v1.json(golden)과 L4 테스트를 함께 바꿔야 한다.
 
-// Steps 는 후속 작업 단계 순서다. 정상 사건에서 Collector 는 Slack 에 게시하지 않는다(최초 보고는 Kiro Crew, 2026-12-19 개정).
+// Steps 는 후속 작업 단계 순서다. 정상 사건에서 Collector 는 Slack 에 게시하지 않는다(조사 보고는 DevOps Agent Slack 앱).
 var Steps = []string{"evidence", "summary", "investigation"}
 
 // 단계 값
@@ -94,11 +94,11 @@ const (
 	ThreadFailed  = "failed"  // 게시 실패(다시 시도할 수 있다)
 
 	OwnerCollector = "collector" // 자동화 예외 스레드
-	OwnerKiro      = "kiro"      // Kiro 최초 보고서(승인 실행 Lambda 가 Slack 을 직접 읽어 확인한 뒤 등록)
+	OwnerApproval  = "approval"  // 복구 승인 요청(이벤트 처리 Lambda 가 게시)
 )
 
 // Thread 는 사건의 정식 Slack 스레드다. 사건당 하나이며, 상태 객체의 조건부 쓰기(If-Match)로 먼저 차지한 쪽이 정한다.
-// Collector(예외 루트 게시)와 승인 실행 Lambda(register_report)가 같은 객체를 갱신하므로 둘이 동시에 정식 스레드를 만들 수 없다.
+// Collector(예외 루트 게시)와 이벤트 처리 Lambda(승인 요청 게시)가 같은 객체를 갱신하므로 둘이 동시에 정식 스레드를 만들 수 없다.
 type Thread struct {
 	Owner     string    `json:"owner"`
 	Status    string    `json:"status"`
@@ -109,10 +109,10 @@ type Thread struct {
 	Error     string    `json:"error,omitempty"`
 }
 
-// Report 는 Kiro 최초 보고서 진행이다. requested 는 이벤트 처리 Lambda(L4)가 SSM 호출 전에 1회 기록하고,
-// bound 는 승인 실행 Lambda(L5)가 Slack 메시지를 직접 확인한 뒤 기록한다. Collector 는 읽기만 한다(시간 초과 감시).
+// Report 는 복구 승인 요청의 진행이다. 이벤트 처리 Lambda(L4)가 기록한다: requested(게시 전 선점) -> bound(게시·기록 완료).
+// skipped 는 자동 복구 대상이 아니어서 요청하지 않음, failed 는 게시 실패다. Collector 는 읽기만 한다(requested 시간 초과 감시).
 type Report struct {
-	Status      string    `json:"status"` // requested | bound
+	Status      string    `json:"status"` // requested | bound | skipped | failed
 	RequestID   string    `json:"request_id"`
 	RequestedAt Timestamp `json:"requested_at"`
 	Occurrence  int       `json:"occurrence"` // 요청 당시 reopen_count
@@ -133,11 +133,11 @@ var investigationFinal = map[string]bool{"completed": true, "failed": true, "tim
 // IsInvestigationFinal 은 조사 이벤트가 끝난 상태인가.
 func IsInvestigationFinal(status string) bool { return investigationFinal[status] }
 
-// PendingAction 은 승인 대기 중인 복구안이다(L5 가 기록, 스레드당 하나). 새 복구안을 등록하면 이전 것은 대체되고 이전 승인은 무효다.
+// PendingAction 은 승인 대기 중인 복구안이다(L4 가 기록, L5 가 지움, 스레드당 하나). 새 복구안을 등록하면 이전 것은 대체되고 이전 승인은 무효다.
 // Collector 는 쓰지 않고 보존만 한다.
 type PendingAction struct {
 	ActionID     string            `json:"action_id"` // 전체 해시(사용자에게 입력을 요구하지 않는다)
-	Kind         string            `json:"kind"`      // pod_delete | pr_merge
+	Kind         string            `json:"kind"`      // pod_delete
 	MessageTS    string            `json:"message_ts"`
 	RegisteredAt Timestamp         `json:"registered_at"`
 	Occurrence   int               `json:"occurrence"`

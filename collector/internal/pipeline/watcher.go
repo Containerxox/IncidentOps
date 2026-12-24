@@ -23,14 +23,14 @@ type Recovery interface {
 }
 
 // Watcher 는 감시 루프다(기본 1분). Collector 가 재시작돼도 S3 상태만 보고 끝나지 않은 단계를 다시 시작한다.
-// "아무 일도 일어나지 않음"(조사 결과·Kiro 보고서가 오지 않음, 복구 후 해소되지 않음)도 여기서 감지한다.
+// "아무 일도 일어나지 않음"(조사 결과·승인 요청이 끝나지 않음, 복구 후 해소되지 않음)도 여기서 감지한다.
 // 이벤트로만 깨어나는 Lambda 는 이것을 감지할 수 없으므로, 새 스케줄러를 두지 않고 이미 1분마다 도는 이 루프를 쓴다.
 type Watcher struct {
 	Mgr                  *incident.Manager
 	Queue                Submitter
 	NoTaskAfter          time.Duration // 웹훅 성공 후 확정 조사 ID 가 이 시간 동안 없으면 보고(기본 10분)
 	InvestigationTimeout time.Duration // 조사 연결 후 끝난 이벤트가 이 시간 동안 없으면 보고(기본 60분 [가정])
-	ReportTimeout        time.Duration // Kiro 요청 후 보고서 등록이 이 시간 동안 없으면 보고(기본 30분 [가정])
+	ReportTimeout        time.Duration // 승인 요청 선점 후 완료가 이 시간 동안 없으면 보고(기본 30분 [가정])
 	RecoveryCheckAfter   time.Duration // 복구 적용 확인 후 알림 상태를 볼 때까지(기본 15분 [가정])
 	ApplyDeadline        time.Duration // 복구 실행 후 적용 확인을 기다리는 한도(기본 30분 [가정])
 	Recovery             Recovery      // nil 이면 복구 후 확인을 하지 않는다
@@ -109,7 +109,7 @@ func (w *Watcher) log() *slog.Logger {
 	return slog.Default()
 }
 
-// timeouts 는 조사 미시작, 조사 결과 대기 초과, Kiro 보고서 미게시를 감지한다. 사건·요청마다 한 번만 보고한다.
+// timeouts 는 조사 미시작, 조사 결과 대기 초과, 승인 요청 미완료를 감지한다. 사건·요청마다 한 번만 보고한다.
 func (w *Watcher) timeouts(ctx context.Context, key string, st *incident.State) *incident.State {
 	now := w.now()
 	inv := st.Investigation

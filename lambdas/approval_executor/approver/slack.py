@@ -1,6 +1,6 @@
 """Slack 읽기·게시(IncidentOps 봇 토큰: channels:history, chat:write).
 
-Kiro 가 넘긴 값은 믿지 않으므로 보고서·조치안·승인 메시지는 이 모듈로 직접 다시 읽는다(conversations.replies).
+수신기가 넘긴 값은 믿지 않으므로 승인 요청·승인 메시지는 이 모듈로 직접 다시 읽는다(conversations.replies).
 - conversations.replies 의 ts 는 스레드 루트나 스레드 안 메시지 어느 쪽이든 받는다 [확인: Slack 문서].
 - 수정된 메시지에는 edited{user, ts} 가 붙는다 [확인]. 삭제된 메시지는 목록에서 빠지거나 subtype 이 붙는다고 보고 둘 다 "없음"으로 처리한다.
 - 내부(사내 제작) 앱은 2025-05 의 rate limit 축소 대상이 아니다 [확인: Slack changelog]. 429 는 재시도하지 않고 실패로 돌려준다.
@@ -90,7 +90,9 @@ class Client:
         return sorted(seen.values(), key=lambda m: ts_key(str(m.get("ts", ""))))
 
     def post(self, channel: str, thread_ts: str, text: str) -> str:
-        body = {"channel": channel, "thread_ts": thread_ts, "text": text, "unfurl_links": False, "unfurl_media": False}
+        body = {"channel": channel, "text": text, "unfurl_links": False, "unfurl_media": False}
+        if thread_ts:  # 비어 있으면 새 스레드의 루트
+            body["thread_ts"] = thread_ts
         try:
             r = http.call("POST", API + "chat.postMessage", headers=self._headers(), body=body, timeout=self._timeout)
         except http.TransportError as e:

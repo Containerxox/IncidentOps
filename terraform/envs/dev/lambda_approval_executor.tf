@@ -1,13 +1,13 @@
-# 승인 실행 Lambda(L5, TF-IO). Kiro Crew 가 동기 호출한다(Kiro 역할의 lambda:InvokeFunction 은 CON).
-# EKS 권한은 IAM 이 아니라 access entry(CON) + Kubernetes RBAC(GIT, k8s/rbac/approval-executor.yaml)로 준다.
+# 승인 실행 Lambda(L5, TF-IO). 승인 수신기(EKS Pod, listener.tf)만 동기 호출한다. op=execute 하나.
+# EKS 권한은 IAM 이 아니라 access entry(eks_access.tf) + Kubernetes RBAC(GIT, k8s/rbac/approval-executor.yaml)로 준다.
 # 코드는 STS GetCallerIdentity 서명 URL 로 토큰을 직접 만들고 Endpoint·CA 는 환경변수로 받으므로 eks:DescribeCluster 가 필요 없다.
 #
 # 권한(L5 코드의 실제 호출):
 #   S3 Get/Put  actions/*, state/open/*     List  증거 버킷(조건 없음, 없는 키 404)
-#   secretsmanager:GetSecretValue  Approver GitHub App 키, Slack 봇 토큰
+#   secretsmanager:GetSecretValue  Slack 봇 토큰
 #   logs   자기 로그 그룹(스트림 생성·쓰기)
 #   ec2    VPC 연결용 ENI 관리(아래 VpcNetworkInterfaces 설명)
-# 없는 것: state/counter.json·incidents/·unmatched/ 접근, sts:AssumeRole, eks:*, lambda:*
+# 없는 것: state/counter.json·incidents/·unmatched/ 접근, GitHub 키, sts:AssumeRole, eks:*, lambda:*
 
 locals {
   approval_executor_zip = "${path.module}/${var.lambda_package_dir}/approval_executor.zip"
@@ -36,7 +36,7 @@ locals {
         Sid      = "ReadOwnSecrets"
         Effect   = "Allow"
         Action   = ["secretsmanager:GetSecretValue"]
-        Resource = [local.secret_arn.approver_app, local.secret_arn.slack_bot]
+        Resource = [local.secret_arn.slack_bot]
       },
       {
         Sid      = "OwnLogs"
@@ -91,27 +91,28 @@ resource "aws_iam_role_policy" "approval_executor" {
 resource "aws_lambda_function" "approval_executor" {
   count         = var.enable_approval_executor ? 1 : 0
   function_name = local.approval_executor_name
-  description   = "IncidentOps L5: Slack-approved one-time recovery (pod delete, PR merge)"
+  description   = "IncidentOps L5: Slack-approved one-time recovery (pod delete)"
   role          = aws_iam_role.approval_executor[0].arn
 
   runtime       = "python3.14"
-  architectures = ["x86_64"] # cryptography 51.0.1 abi3 manylinux_2_17_x86_64 wheel 과 맞춘다
+  architectures = ["x86_64"]
   handler       = "handler.lambda_handler"
   memory_size   = 256 # [가정]
 
   # 실행 선점 만료(IO_STALE_SECONDS)의 절반 이하(변수 검증). 실행 중에 선점이 만료돼 다른 요청이 같은 조치를 시작하지 않게 한다
   timeout = var.approval_executor_timeout_seconds
 
-  # 기본 1(설계). 동시 요청은 Lambda 가 스로틀(429)한다. Kiro 의 처리 방식은 실연동 검증 항목(V57)
-  reserved_concurrent_executions = var.approval_executor_reserved_concurrency
+  # 기본 1(설계). 동시 요청은 Lambda 가 스로틀(429)한다. 수신기는 1분 간격으로 다시 전달한다
+  # 예약 동시성을 두지 않는다(2026-12-24 결정): 계정 동시 실행 한도가 10 이라 예약할 수 없다. 미예약 범위에서 실행한다.
+  # 중복 실행은 S3 조건부 쓰기(상태 선점·승인 1회 사용·실행 기록)와 Pod UID 조건으로 막는다.
 
   filename         = local.approval_executor_zip
   source_code_hash = filebase64sha256(local.approval_executor_zip)
 
-  # PG Dev VPC 의 private_app 서브넷. EKS private endpoint 는 VPC 안, Slack·GitHub·STS·Secrets Manager 는 PG NAT, S3 는 Gateway Endpoint
+  # PG Dev VPC 의 private_app 서브넷(network.tf)
   vpc_config {
     subnet_ids         = local.pg_private_subnet_ids
-    security_group_ids = [aws_security_group.approval_executor[0].id]
+    security_group_ids = [aws_security_group.lambda_eks[0].id]
   }
 
   # 비밀값이 아니라 이름·ID 만 넣는다. CA 데이터는 공개 인증서다
@@ -121,10 +122,8 @@ resource "aws_lambda_function" "approval_executor" {
       IO_SLACK_CHANNEL      = var.slack_channel_id
       IO_SLACK_TOKEN_SECRET = var.secret_names.slack_bot
       IO_APPROVERS          = join(",", var.approver_slack_user_ids)
-      IO_KIRO_BOT_ID        = var.kiro_slack_bot_id
-      IO_GITHUB_APP_SECRET  = var.secret_names.approver_app
-      IO_GITHUB_REPO        = var.config_repo
-      IO_KIRO_GITHUB_LOGIN  = var.kiro_github_login
+      IO_APPROVAL_BOT_ID    = var.approval_bot_id
+      IO_TEST_WORKLOADS     = join(",", var.test_workloads)
       IO_EKS_CLUSTER        = local.pg_cluster_name
       IO_EKS_ENDPOINT       = local.pg_cluster_endpoint
       IO_EKS_CA_DATA        = local.pg_cluster_ca_data
@@ -151,7 +150,7 @@ resource "aws_lambda_function" "approval_executor" {
   depends_on = [aws_iam_role_policy.approval_executor]
 }
 
-# Kiro 는 동기 호출한다. 혹시 비동기로 호출돼도 Lambda 가 자동 재시도하지 않게 한다(실행은 승인 1회에 1번)
+# 수신기는 동기 호출한다. 혹시 비동기로 호출돼도 Lambda 가 자동 재시도하지 않게 한다(실행은 승인 1회에 1번)
 resource "aws_lambda_function_event_invoke_config" "approval_executor" {
   count                        = var.enable_approval_executor ? 1 : 0
   function_name                = aws_lambda_function.approval_executor[0].function_name

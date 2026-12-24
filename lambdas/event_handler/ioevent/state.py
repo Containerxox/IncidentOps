@@ -5,8 +5,8 @@
 - Go State 는 최상위의 모르는 필드만 보존한다(중첩 객체 안의 모르는 키는 Collector 가 다시 쓸 때 사라진다).
   그래서 `report` 등 기존 객체에는 Go 구조체에 있는 키만 쓰고, L4 전용 기록은 최상위 `event_handler` 에 둔다.
 
-L4 가 쓰는 필드: task_id, match_method(처음 한 번), investigation_event, pending_notices(추가만), report(requested·failed),
-event_handler(L4 전용: 추가한 알림 ID, Kiro 요청 진행).
+ioevent 가 쓰는 필드: task_id, match_method(처음 한 번), investigation_event, pending_notices(추가만),
+event_handler(L4 전용: 추가한 알림 ID). 승인 요청 관련 필드(report·pending_action·thread)는 approver.propose 가 쓴다.
 """
 
 from __future__ import annotations

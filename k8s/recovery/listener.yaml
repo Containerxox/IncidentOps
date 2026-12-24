@@ -1,0 +1,81 @@
+# 승인 수신기(listener/). Slack Socket Mode 로 나가는 연결만 하므로 Service 가 없고, Kubernetes API 를 부르지 않으므로 RBAC 도 없다.
+# AWS 자격 증명: Pod Identity(TF-IO listener.tf, monitoring/incidentops-listener). 권한은 S3 일부·Slack 비밀 1개·L5 호출뿐이다.
+# 이미지와 IO_SLACK_CHANNEL 은 Collector 처럼 Config 의 Dev Argo 앱이 주입한다(주입 전에는 Pod 가 뜨지 않는 안전한 실패).
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: incidentops-listener
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: approval-listener
+    app.kubernetes.io/part-of: incidentops
+automountServiceAccountToken: false # Kubernetes API 토큰은 주지 않는다(Pod Identity 토큰은 별도로 주입된다)
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: incidentops-listener-env
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: approval-listener
+    app.kubernetes.io/part-of: incidentops
+data:
+  AWS_REGION: ap-northeast-2
+  IO_BUCKET: incidentops-evidence-yh
+  IO_APPROVER_FUNCTION: incidentops-dev-approval-executor
+  IO_LISTENER_SLACK_SECRET: incidentops/dev/listener-slack # 이름만. 값은 Secrets Manager
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: approval-listener
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: approval-listener
+    app.kubernetes.io/part-of: incidentops
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: Recreate # 교체 중 두 수신기가 같이 돌지 않게 한다(겹쳐도 S3 조건부 쓰기가 중복 호출을 막는다)
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: approval-listener
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: approval-listener
+        app.kubernetes.io/part-of: incidentops
+    spec:
+      serviceAccountName: incidentops-listener
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: listener
+          image: incidentops/listener
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: incidentops-listener-env
+          env:
+            - name: IO_SLACK_CHANNEL
+              value: "" # Config 의 Dev Argo 앱이 넣는다. 비어 있으면 수신기가 시작을 거부한다
+          resources:
+            # [가정] 이미지 실행 시험 전 추정치. T7 에서 실측해 조정한다
+            requests:
+              cpu: 10m
+              memory: 96Mi
+            limits:
+              memory: 192Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

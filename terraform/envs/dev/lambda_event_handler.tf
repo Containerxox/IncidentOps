@@ -1,14 +1,15 @@
-# 이벤트 처리 Lambda(L4, TF-IO). Kiro 인스턴스·SSM 문서는 kiro_host.tf 를 직접 참조한다(enable_kiro_host 필요). EventBridge 규칙과 호출 권한(리소스 정책)은 사용자가 콘솔에서 만든다(CON).
-# 그래서 여기서는 aws_lambda_permission 을 만들지 않는다(콘솔이 추가한 권한이 drift 로 지워지지 않는다).
-# VPC 에 연결하지 않는다: 호출 대상(S3, DevOps Agent, SSM, Secrets Manager, Slack)이 모두 공개 엔드포인트다.
+# 이벤트 처리 Lambda(L4, TF-IO). EventBridge 가 비동기로 호출한다(규칙은 eventbridge.tf, 기본 비활성).
+# 사건·조사 검증, 복구 대상 선정, 조건 확인, Slack 승인 요청까지 한다. 복구(삭제)와 L5 호출은 하지 않는다.
+# 대상 확인에 EKS API(private endpoint)가 필요해 PG Dev VPC 에 연결한다(network.tf).
 #
 # 권한(L4 코드의 실제 호출):
-#   aidevops:ListJournalRecords, GetBacklogTask   지정 Agent Space 하나(GetBacklogTask: reference 매칭, 2026-12-23 R1)
-#   S3 Get/Put  state/open/*, unmatched/*     Put  incidents/*/agent/*     List  증거 버킷(조건 없음, 없는 키 404)
-#   ssm:SendCommand               이 스택의 SSM 문서 + 이 스택의 Kiro 인스턴스 하나
+#   aidevops:ListJournalRecords, GetBacklogTask   지정 Agent Space 하나
+#   S3 Get/Put  state/open/*, unmatched/*    Get incidents/*(지시문 검사)    Put incidents/*/agent/*, actions/threads/*(스레드 색인)
+#      List  증거 버킷(조건 없음, 없는 키 404)
 #   secretsmanager:GetSecretValue Slack 봇 토큰
-#   logs                          자기 로그 그룹(스트림 생성·쓰기)
-# 없는 것: state/counter.json 쓰기, actions/ 접근, ListBacklogTasks·UpdateBacklogTask, ssm:GetCommandInvocation(코드가 호출하지 않는다)
+#   logs, ec2(VPC ENI)
+# 없는 것: lambda:*, ssm:*, eks:*(IAM), sts:AssumeRole, state/counter.json, actions/ 의 실행·승인 기록
+# Kubernetes 권한은 access entry 그룹(eks_access.tf) + k8s/recovery/rbac-event-handler.yaml(get·list 만)
 
 locals {
   event_handler_zip = "${path.module}/${var.lambda_package_dir}/event_handler.zip"
@@ -39,22 +40,24 @@ locals {
         Resource = ["${aws_s3_bucket.evidence.arn}/incidents/*/agent/*"]
       },
       {
+        Sid      = "ReadEvidence"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["${aws_s3_bucket.evidence.arn}/incidents/*"]
+      },
+      {
+        Sid      = "WriteThreadIndex"
+        Effect   = "Allow"
+        Action   = ["s3:PutObject"]
+        Resource = ["${aws_s3_bucket.evidence.arn}/actions/threads/*"]
+      },
+      {
         # 없는 키 GetObject 가 403 이 아니라 404 가 되려면 조건 없는 ListBucket 이 필요하다(GetObject 에는 s3:prefix 가 없다).
         # Collector 와 같은 문제·같은 해결(2026-12-23 3-7 E5, V55 실측). 늘어나는 범위는 이 버킷의 키 이름 목록뿐이다.
         Sid      = "ListEvidenceBucket"
         Effect   = "Allow"
         Action   = ["s3:ListBucket"]
         Resource = [aws_s3_bucket.evidence.arn]
-      },
-      {
-        # SendCommand 는 문서와 대상 인스턴스 둘 다 리소스로 평가된다. 둘 다 하나로 고정한다
-        Sid    = "InvokeKiro"
-        Effect = "Allow"
-        Action = ["ssm:SendCommand"]
-        Resource = [
-          "arn:${local.partition}:ssm:${local.region}:${local.account_id}:document/${local.kiro_ssm_document_name}",
-          "arn:${local.partition}:ec2:${local.region}:${local.account_id}:instance/${local.kiro_instance_id}",
-        ]
       },
       {
         Sid      = "ReadSlackToken"
@@ -67,6 +70,20 @@ locals {
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
         Resource = ["${aws_cloudwatch_log_group.event_handler.arn}:*"]
+      },
+      {
+        # Lambda VPC ENI 관리(L5 와 같은 6개, 이유는 lambda_approval_executor.tf)
+        Sid    = "VpcNetworkInterfaces"
+        Effect = "Allow"
+        Action = [
+          "ec2:CreateNetworkInterface",
+          "ec2:DescribeNetworkInterfaces",
+          "ec2:DescribeSubnets",
+          "ec2:DeleteNetworkInterface",
+          "ec2:AssignPrivateIpAddresses",
+          "ec2:UnassignPrivateIpAddresses",
+        ]
+        Resource = ["*"]
       },
     ]
   }
@@ -98,31 +115,36 @@ resource "aws_iam_role_policy" "event_handler" {
 resource "aws_lambda_function" "event_handler" {
   count         = var.enable_event_handler ? 1 : 0
   function_name = local.event_handler_name
-  description   = "IncidentOps L4: Ops Agent investigation events -> incident state, Kiro request"
+  description   = "IncidentOps L4: Ops Agent investigation events -> incident state, Slack approval request (EKS read only)"
   role          = aws_iam_role.event_handler[0].arn
 
   runtime       = "python3.14"
   architectures = ["x86_64"]
   handler       = "handler.lambda_handler"
-  timeout       = 60  # [가정] S3·Journal·SSM 호출 몇 번. SSM 명령 자체는 Kiro 에서 비동기로 돈다
+  timeout       = 120 # [가정] Journal 조회 + 증거 검사(S3 최대 40개) + EKS 읽기 + Slack 게시
   memory_size   = 256 # [가정]
 
   # ZIP 직접 업로드(50 MB 이하). lambdas/build.sh 가 만든다
   filename         = local.event_handler_zip
   source_code_hash = filebase64sha256(local.event_handler_zip)
 
-  # 비밀값이 아니라 이름·ID 만 넣는다(State 와 콘솔에 보인다)
+  vpc_config {
+    subnet_ids         = local.pg_private_subnet_ids
+    security_group_ids = [aws_security_group.lambda_eks[0].id]
+  }
+
+  # 비밀값이 아니라 이름·ID 만 넣는다(State 와 콘솔에 보인다). CA 데이터는 공개 인증서다
   environment {
     variables = {
-      IO_BUCKET           = aws_s3_bucket.evidence.bucket
-      IO_AGENT_SPACE_ID   = var.agent_space_id
-      IO_KIRO_INSTANCE_ID = aws_instance.kiro[0].id           # kiro_host.tf 가 만든 인스턴스(수동 입력 없음)
-      IO_SSM_DOCUMENT     = aws_ssm_document.kiro_run[0].name # 같은 스택이 올린 검증된 문서(kiro/ssm/document.yaml)
-      # 안 B(2026-12-23): 이 apply 가 올린 버전 번호를 고정해 보낸다. 콘솔에서 기본 버전을 바꾸거나 새 버전을 만들어도 L4 는 이 번호만 실행한다.
-      # 문서를 고치면 latest_version 이 바뀌어 같은 apply 에서 L4 설정도 갱신된다(postcondition 은 기본 == 최신을 함께 확인)
-      IO_SSM_DOCUMENT_VERSION = aws_ssm_document.kiro_run[0].latest_version
-      IO_SLACK_CHANNEL        = var.slack_channel_id
-      IO_SLACK_TOKEN_SECRET   = var.secret_names.slack_bot
+      IO_BUCKET             = aws_s3_bucket.evidence.bucket
+      IO_AGENT_SPACE_ID     = var.agent_space_id
+      IO_SLACK_CHANNEL      = var.slack_channel_id
+      IO_SLACK_TOKEN_SECRET = var.secret_names.slack_bot
+      IO_APPROVAL_BOT_ID    = var.approval_bot_id
+      IO_TEST_WORKLOADS     = join(",", var.test_workloads)
+      IO_EKS_CLUSTER        = local.pg_cluster_name
+      IO_EKS_ENDPOINT       = local.pg_cluster_endpoint
+      IO_EKS_CA_DATA        = local.pg_cluster_ca_data
     }
   }
 
@@ -135,6 +157,10 @@ resource "aws_lambda_function" "event_handler" {
     precondition {
       condition     = fileexists(local.event_handler_zip)
       error_message = "event_handler.zip 이 없다. lambdas/build.sh 를 먼저 실행한다."
+    }
+    precondition {
+      condition     = length(local.pg_private_subnet_ids) > 0
+      error_message = "PG Dev network State 에 private_app_subnet_ids 가 없다(PG Dev 가 먼저 있어야 한다)."
     }
   }
 

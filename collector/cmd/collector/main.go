@@ -1,7 +1,7 @@
 // Command collector 는 IncidentOps Evidence Collector 다.
 //
 // Alertmanager 웹훅을 받아 사건(INC) 상태를 S3 에 기록하고, 응답 뒤 작업 큐가 증거 수집·CloudWatch 요약·
-// Ops Agent 조사 시작을 사건당 한 번 처리한다. 정상 사건에서는 Slack 에 게시하지 않는다(최초 보고는 Kiro Crew).
+// Ops Agent 조사 시작을 사건당 한 번 처리한다. 정상 사건에서는 Slack 에 게시하지 않는다(조사 보고는 DevOps Agent Slack 앱).
 // 감시 루프가 중단된 작업을 이어서 하고, 자동화 예외(시간 초과 포함)만 Slack 예외 스레드로 보고한다.
 package main
 

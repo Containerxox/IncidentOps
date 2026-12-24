@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 from typing import Any
 
 from . import actions, config, timeutil
@@ -13,7 +14,7 @@ from .slack import ts_key
 from .state import obj
 
 TRUSTED_MATCH_METHODS = ("webhook_id", "reference_id")
-_EXACT_PHRASE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]{0,62}) 승인$")
+_EXACT_PHRASE = re.compile(r"^승인 (INC-[0-9]{3,12}) (AP-[0-9a-f]{8})$")
 
 
 # ---- R1: 조사·사건 매칭 ----
@@ -32,9 +33,9 @@ def r1(st: dict[str, Any]) -> list[str]:
         out.append("R1: 조사 완료 이벤트가 확정된 조사와 맞지 않다")
     rep = obj(st, "report")
     if not rep.get("request_id"):
-        out.append("R1: Kiro 보고 요청 기록이 없다")
+        out.append("R1: 승인 요청 기록이 없다")
     elif rep.get("occurrence") != st.get("reopen_count"):
-        out.append("R1: 보고서가 현재 발생(reopen_count)의 것이 아니다(재발 전 발생)")
+        out.append("R1: 승인 요청이 현재 발생(reopen_count)의 것이 아니다(재발 전 발생)")
     return out
 
 
@@ -76,7 +77,7 @@ def owner_problems(pod: dict[str, Any], rs: dict[str, Any] | None, dep: dict[str
     out: list[str] = []
     if dm.get("deletionTimestamp"):
         out.append("R4-3: 소유 Deployment 가 삭제 중이다")
-    if dm["name"] not in actions.deployments(key):
+    if dm["name"] != str(key.get("workload", "")):
         out.append(f"R4-3: Pod 의 Deployment({str(dm['name'])[:80]})가 사건 workload 와 다르다")
     sel = selector(dep)
     labels = (pod.get("metadata") or {}).get("labels") or {}
@@ -123,24 +124,54 @@ def past_reasons(pod: dict[str, Any]) -> set[str]:
 
 
 def current_fault(pod: dict[str, Any], want: str) -> bool:
-    """Pod 가 지금 조치안의 장애 상태인가(R4-5).
+    """Pod 가 지금 조치안의 장애 상태이고 kubelet 의 자체 복구로 풀리지 않는 상태인가(R4-5).
 
     - Ready 인 Pod 는 정상이다(과거 OOMKilled 기록이 있어도 삭제하지 않는다).
-    - NotReady: Ready 조건이 True 가 아니면 장애.
-    - 그 밖의 사유: 같은 컨테이너의 현재 waiting·terminated 사유가 같거나,
-      이전 종료 사유가 같고 그 컨테이너가 지금 CrashLoopBackOff 로 재시작을 기다리는 중일 때만(OOM 반복 중) 장애로 본다.
+    - NotReady: Running 이고 모든 컨테이너가 running 일 때만. 대기·종료 중이면 다른 장애이거나 kubelet 이 처리하는 중이다.
+    - OOMKilled: 지금 CrashLoopBackOff 대기이고 이전 종료 사유가 OOMKilled(재시작이 반복되는 중). 막 종료된 것은 kubelet 이 곧 다시 시작한다.
+    - CrashLoopBackOff: 지금 그 대기 상태.
     """
     if ready(pod):
         return False
     if want == "NotReady":
-        return True
+        cs = (pod.get("status") or {}).get("containerStatuses") or []
+        return (pod.get("status") or {}).get("phase") == "Running" and bool(cs) and \
+            all(isinstance(c, dict) and "running" in (c.get("state") or {}) for c in cs)
     for cs in _statuses(pod):
-        w, t = _reason(cs.get("state"), "waiting"), _reason(cs.get("state"), "terminated")
-        if want in (w, t):
-            return True
-        if _reason(cs.get("lastState"), "terminated") == want and w == "CrashLoopBackOff":
+        if _reason(cs.get("state"), "waiting") != "CrashLoopBackOff":
+            continue
+        if want == "CrashLoopBackOff" or _reason(cs.get("lastState"), "terminated") == want:
             return True
     return False
+
+
+def unready_since(pod: dict[str, Any]) -> Any:
+    for c in (pod.get("status") or {}).get("conditions") or []:
+        if isinstance(c, dict) and c.get("type") == "Ready" and c.get("status") == "False":
+            return timeutil.parse(c.get("lastTransitionTime"))
+    return None
+
+
+def self_recovery(pod: dict[str, Any], dep: dict[str, Any] | None, want: str, now: Any) -> list[str]:
+    """Kubernetes 가 스스로 고치는 중이면 끼어들지 않는다. 확인할 값이 없으면 거부한다."""
+    out: list[str] = []
+    meta, spec, status = ((dep or {}).get(k) or {} for k in ("metadata", "spec", "status"))
+    gen, seen = meta.get("generation"), status.get("observedGeneration")
+    if not isinstance(gen, int) or not isinstance(seen, int) or seen < gen \
+            or int(status.get("updatedReplicas") or 0) < int(spec.get("replicas", 1)):
+        out.append("R4-7: Deployment 가 업데이트 중이거나 상태를 확인할 수 없다(자체 복구를 먼저 둔다)")
+    if want != "NotReady":
+        return out
+    limit = now - timedelta(seconds=config.MIN_UNREADY_SECONDS)
+    since = unready_since(pod)
+    if since is None or since > limit:
+        out.append(f"R4-7: NotReady 가 {config.MIN_UNREADY_SECONDS // 60}분 넘게 이어지지 않았다(kubelet·readiness 가 처리 중일 수 있다)")
+    for cs in (pod.get("status") or {}).get("containerStatuses") or []:
+        started = timeutil.parse((((cs or {}).get("state") or {}).get("running") or {}).get("startedAt"))
+        if started is None or started > limit:
+            out.append("R4-7: 컨테이너가 최근에 다시 시작됐다(자체 복구 중)")
+            break
+    return out
 
 
 def restarts(pod: dict[str, Any]) -> int:
@@ -149,7 +180,7 @@ def restarts(pod: dict[str, Any]) -> int:
 
 
 def pod_problems(pod: dict[str, Any] | None, rs: dict[str, Any] | None, dep: dict[str, Any] | None, target: dict[str, str],
-                 key: dict[str, Any], pods: list[dict[str, Any]]) -> tuple[list[str], list[str], dict[str, Any]]:
+                 key: dict[str, Any], pods: list[dict[str, Any]], now: Any) -> tuple[list[str], list[str], dict[str, Any]]:
     """(거부 사유, 경고, 화면 표시용 정보)."""
     if pod is None:
         return ["R4-2: Pod 가 없다(이미 교체됐거나 삭제됨)"], [], {}
@@ -164,7 +195,8 @@ def pod_problems(pod: dict[str, Any] | None, rs: dict[str, Any] | None, dep: dic
     own, oinfo = owner_problems(pod, rs, dep, key)
     out += own
     if not current_fault(pod, target["reason"]):
-        out.append("R4-5: Pod 가 지금 조치안의 장애 상태가 아니다(Ready 이거나 과거 종료 기록만 있다)")
+        out.append("R4-5: Pod 가 지금 조치안의 장애 상태가 아니다(Ready 이거나, 다른 상태이거나, 과거 종료 기록만 있다)")
+    out += self_recovery(pod, dep, target["reason"], now)
     sel = selector(dep) if not own else None
     others = 0
     for p in pods:
@@ -222,106 +254,10 @@ def alert_firing(alerts: list[dict[str, Any]], st: dict[str, Any]) -> tuple[bool
     return None, "알림의 발생 시각(startsAt)이 사건의 현재 발생 기록과 다르다(이전 발생과 새 발생을 구분할 수 없다)"
 
 
-# ---- R3: PR ----
-
-def _path_app(name: str) -> str | None:
-    if not isinstance(name, str) or ".." in name or name.startswith("/") or "\\" in name:
-        return None
-    parts = name.split("/")
-    if any(p in ("prod", "base") for p in parts):
-        return None
-    for prefix, app in config.ALLOWED_PATHS.items():
-        if name.startswith(prefix) and len(name) > len(prefix):
-            return app
-    return None
-
-
-def pr_problems(cfg: Any, key: dict[str, Any], target: dict[str, str], pr: dict[str, Any], files: list[dict[str, Any]],
-                tree: dict[str, Any], runs: list[dict[str, Any]]) -> tuple[list[str], dict[str, Any]]:
-    out: list[str] = []
-    base, head, user = pr.get("base") or {}, pr.get("head") or {}, pr.get("user") or {}
-    if pr.get("state") != "open" or pr.get("merged") or pr.get("draft"):
-        out.append("R3-1: PR 이 열린 상태가 아니다(닫힘·병합됨·초안)")
-    if base.get("ref") != config.BASE_BRANCH or (base.get("repo") or {}).get("full_name") != cfg.github_repo:
-        out.append("R3-1: PR 의 base 가 Config 저장소 main 이 아니다")
-    if (head.get("repo") or {}).get("full_name") != cfg.github_repo:
-        out.append("R3-1: 다른 저장소(fork)에서 온 PR 이다")
-    if head.get("sha") != target["head_sha"]:
-        out.append("R3-2: head SHA 가 조치안과 다르다(승인 뒤 새 커밋)")
-    if user.get("login") != cfg.kiro_github_login or user.get("type") != "Bot":
-        out.append("R3-5: PR 작성자가 Kiro GitHub App 이 아니다")
-    if pr.get("mergeable") is None:
-        out.append("R3-7: GitHub 가 병합 가능 여부를 계산 중이다(잠시 후 다시)")
-    elif pr.get("mergeable") is not True:
-        out.append("R3-7: 병합할 수 없는 PR 이다(충돌)")
-    if pr.get("mergeable_state") not in ("clean", "blocked"):
-        out.append(f"R3-7: 병합 상태가 {str(pr.get('mergeable_state'))[:20]} 이다(base 최신 반영 필요 등)")
-
-    if not files:
-        out.append("R3-4: 변경 파일이 없다")
-    if len(files) > cfg.max_pr_files:
-        out.append(f"R3-4: 변경 파일이 {len(files)}개로 많다(최대 {cfg.max_pr_files})")
-    apps: set[str | None] = set()
-    for f in files:
-        name = f.get("filename")
-        if f.get("status") not in ("added", "modified"):
-            out.append(f"R3-4: 삭제·이름 변경·복사·모드 변경 파일이 있다({str(name)[:80]})")
-        app = _path_app(str(name))
-        if app is None:
-            out.append(f"R3-4: 허용 경로 밖 파일이 있다({str(name)[:80]})")
-        apps.add(app)
-        if not isinstance(f.get("patch"), str):
-            out.append(f"R3-3: diff 를 확인할 수 없는 파일이 있다(바이너리·대용량: {str(name)[:80]})")
-    if files and actions.diff_hash(files) != target["diff_hash"]:
-        out.append("R3-3: 변경 내용(diff 해시)이 조치안과 다르다")
-    if apps and apps != {target["argo_app"]}:
-        out.append("R3-4: 변경 파일의 Argo 앱이 조치안의 Argo 앱과 다르다")
-    reason = actions.allowed(key, "pr_merge", target["argo_app"])
-    if reason:
-        out.append("R3-4: " + reason)
-
-    if tree.get("truncated") is not False:
-        out.append("R3-4: 파일 모드를 확인할 수 없다(tree 응답이 잘림)")
-    modes = {str(e.get("path")): (e.get("mode"), e.get("type")) for e in tree.get("tree") or [] if isinstance(e, dict)}
-    for f in files:
-        mode = modes.get(str(f.get("filename")))
-        if mode != ("100644", "blob"):
-            out.append(f"R3-4: 일반 파일(100644)이 아니다(심볼릭 링크·실행 권한: {str(f.get('filename'))[:80]})")
-
-    mine = [r for r in runs if (r.get("app") or {}).get("slug") == config.CHECK_RENDER_APP
-            and r.get("head_sha") == target["head_sha"] and r.get("name") == config.CHECK_RENDER]
-    if not mine:
-        out.append("R3-6: head SHA 의 check-render 결과가 없다")
-    elif any(r.get("status") != "completed" or r.get("conclusion") != "success" for r in mine):
-        out.append("R3-6: check-render 가 성공 상태가 아니다(최신 실행 기준)")
-
-    info = {
-        "title": str(pr.get("title") or ""), "author": str(user.get("login") or ""), "base": str(base.get("ref") or ""),
-        "files": [str(f.get("filename")) for f in files], "additions": sum(int(f.get("additions") or 0) for f in files),
-        "deletions": sum(int(f.get("deletions") or 0) for f in files),
-    }
-    return out, info
-
-
-def base_problems(main_sha: str, cmp: dict[str, Any]) -> list[str]:
-    """R3-9: head 가 main 최신 커밋을 포함하는가(base 가 바뀐 뒤 갱신하지 않은 PR 은 병합하지 않는다)."""
-    out: list[str] = []
-    if not isinstance(main_sha, str) or len(main_sha) != 40:
-        out.append("R3-9: main 최신 커밋을 확인할 수 없다")
-    if cmp.get("behind_by") != 0 or cmp.get("status") != "ahead" or (cmp.get("merge_base_commit") or {}).get("sha") != main_sha:
-        out.append("R3-9: PR 이 main 최신 커밋을 포함하지 않는다(base 가 바뀌었다. PR 갱신 뒤 다시 등록)")
-    return out
-
-
 # ---- R2: 승인 메시지 ----
 
-def newer_plans(msgs: list[dict[str, Any]], after_ts: str, kiro_bot_id: str) -> list[str]:
-    """등록된 조치안 뒤에 Kiro 가 올린 다른 조치안 메시지(ts). 하나라도 있으면 이전 승인은 무효다."""
-    return [str(m.get("ts")) for m in msgs if m.get("bot_id") == kiro_bot_id and actions.MARK in str(m.get("text") or "")
-            and ts_key(str(m.get("ts", ""))) > ts_key(after_ts)]
-
-
-def approvals(msgs: list[dict[str, Any]], after_ts: str, workload: str, approvers: frozenset[str]) -> tuple[list[dict[str, Any]], str]:
+def approvals(msgs: list[dict[str, Any]], after_ts: str, inc: str, approval_id: str,
+              approvers: frozenset[str]) -> tuple[list[dict[str, Any]], str]:
     """after_ts 뒤의 유효한 승인 메시지(오래된 순)와, 없을 때의 대표 거부 사유."""
     notes: set[str] = set()
     out: list[dict[str, Any]] = []
@@ -338,8 +274,8 @@ def approvals(msgs: list[dict[str, Any]], after_ts: str, workload: str, approver
         if m.get("bot_id"):
             notes.add("bot")
             continue
-        if hit.group(1) != workload:
-            notes.add("workload")
+        if (hit.group(1), hit.group(2)) != (inc, approval_id):
+            notes.add("id")
             continue
         if m.get("user") not in approvers:
             notes.add("approver")
@@ -351,8 +287,8 @@ def approvals(msgs: list[dict[str, Any]], after_ts: str, workload: str, approver
     for k, why in (("edited", "R2-1: 승인 메시지가 수정됐다(수정된 승인은 인정하지 않는다)"),
                    ("approver", "R2-1: 승인자 목록 밖 사용자의 승인이다"),
                    ("bot", "R2-1: 봇이 쓴 승인은 인정하지 않는다"),
-                   ("workload", "R2-1: 승인 문구의 workload 가 이 사건과 다르다"),
-                   ("early", "R2-1: 승인이 등록된 조치안·확인 메시지보다 앞선다")):
+                   ("id", "R2-1: 사건 번호·승인 ID 가 현재 승인 요청과 다르다"),
+                   ("early", "R2-1: 승인이 승인 요청 메시지보다 앞선다")):
         if not out and k in notes:
             return out, why
     return out, "" if out else "R2-1: 승인 메시지가 없다"

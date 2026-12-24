@@ -1,16 +1,17 @@
-"""이벤트 처리 Lambda 본체: 매칭 -> 상태 기록 -> (조건 충족 시) report=requested 선점 -> SSM 1회.
+"""이벤트 처리 Lambda 본체: 매칭 -> 상태 기록 -> 조사 요약 보관 -> (조건 충족 시) Slack 승인 요청 1회.
+
+승인 요청은 approver.propose 가 만든다(대상 선정·조건 확인·게시). 이 Lambda 는 EKS 를 읽기만 하고, L5 를 부르지 않는다.
 
 재시도 원칙
-- SSM 을 부르기 전 오류(S3 장애 등)는 예외를 던져 Lambda 비동기 재시도를 받는다. 모든 쓰기가 조건부라 다시 실행해도 안전하다.
-- SSM 을 부른 뒤에는 어떤 경우에도 예외를 던지지 않는다(재시도가 SSM 을 다시 부를 수 있으므로).
-  report 선점 뒤 Lambda 가 죽거나 결과 기록에 실패하면 report=requested 가 남고, Collector 감시 루프(report_timeout)가 알린다.
+- 승인 요청을 선점하기 전 오류(S3·EKS·Alertmanager 조회 등)는 예외를 던져 Lambda 비동기 재시도를 받는다. 모든 쓰기가 조건부라 안전하다.
+- 선점 뒤에는 예외를 던지지 않는다(propose.py).
 
-Kiro 실행 조건(모두 충족, 선점 직전 최신 상태로 다시 확인)
+승인 요청 조건(모두 충족)
   강한 매칭(webhook_id 또는 reference_id) · Completed · 요약 조회·저장 성공 · 요약에 다른 INC 없음 · reopen_count == 0 · report 없음
-  (해소된 사건도 원인 보고는 한다. 복구 실행은 L5 가 status open 이 아니면 거부한다, SAFETY R2-3)
+  · 사건 open · approver.propose 의 관문(IO-RECOMMEND, 지시문 검사, 대상 1개, 알림 firing, 자체 복구 중이 아님)
   reference_id 는 **연결하는 순간** 사건이 열려 있어야 한다(종료된 사건에 새 조사를 붙이지 않는다).
 reference_id(2026-12-23 R1~R4): 연결 근거가 아예 없을 때만 GetBacklogTask 를 1회 부른다. 조회 실패·조건 불충족은 모두
-"연결하지 않음"(fail closed)이며 예외를 던지지 않는다. 미매칭 경로에는 SSM 호출이 없다.
+"연결하지 않음"(fail closed)이며 예외를 던지지 않는다.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
-from . import backlog, events, journal, kiro, mask, matching, timeutil
+from . import backlog, events, journal, mask, matching, timeutil
 from . import state as st_mod
 from .config import Config
 from .store import Precondition, Store, Unavailable
@@ -42,8 +43,6 @@ STATUS_NOTICE = {
 N_SUMMARY = "ops_summary_unavailable"
 N_OCCURRENCE = "ops_occurrence_mismatch"
 N_CONFLICT = "ops_match_conflict"
-N_KIRO_FAILED = "kiro_failed"
-N_KIRO_UNCERTAIN = "kiro_uncertain"
 
 UNMATCHED_PREFIX = "unmatched/"
 
@@ -54,7 +53,7 @@ def emit(level: int, msg: str, **fields: Any) -> None:
 
 
 def request_id(incident_id: str, task_id: str) -> str:
-    """보고서 요청 ID. 같은 사건·조사면 항상 같다(재전송에도 새 요청이 생기지 않는다)."""
+    """승인 요청 ID. 같은 사건·조사면 항상 같다(재전송에도 새 요청이 생기지 않는다)."""
     return "rq-" + hashlib.sha256(f"{incident_id}|{task_id}".encode()).hexdigest()[:16]
 
 
@@ -62,7 +61,7 @@ def request_id(incident_id: str, task_id: str) -> str:
 class Deps:
     store: Store
     journal: Any  # boto3 devops-agent 클라이언트
-    ssm: Any  # boto3 ssm 클라이언트(자동 재시도 끔)
+    proposer: Any  # approver.propose.Proposer
     slack: Any  # .post(text) -> ts
     now: Callable[[], datetime] = timeutil.now
     sleep: Callable[[float], None] = time.sleep
@@ -172,28 +171,28 @@ class Processor:
         except (st_mod.Abort, st_mod.Gone) as e:
             emit(logging.WARNING, "알림 추가 취소", kind=kind, reason=str(e))
 
-    # ---- Kiro 보고서 요청 ----
+    # ---- 조사 완료: 요약 보관과 승인 요청 ----
     def _report(self, ev: events.InvestigationEvent, m: matching.Match, cur: dict[str, Any]) -> dict[str, Any]:
         base = {"incident_id": m.incident_id, "status": ev.status}
         if cur.get("report") is not None:
-            return {**base, "result": "report_exists"}  # 같은 이벤트 재전송 등: SSM 을 다시 부르지 않는다
+            return {**base, "result": "report_exists"}  # 같은 이벤트 재전송 등: 다시 요청하지 않는다
         if int(cur.get("reopen_count") or 0) != 0:
             # 같은 INC 의 재발. Collector 는 재발 때 조사를 새로 시작하지 않으므로 이 조사는 이전 발생의 것이다.
             self._notice(m.key, m, ev, N_OCCURRENCE,
                          f"조사 결과가 이전 발생(reopen_count=0)의 것이다. 현재 발생 reopen_count={cur.get('reopen_count')}. "
-                         "Kiro 보고와 복구 절차로 연결하지 않았다. 필요하면 새로 조사한다.")
+                         "복구 승인 절차로 연결하지 않았다. 필요하면 새로 조사한다.")
             return {**base, "result": "occurrence_mismatch"}
 
         try:
             summary = journal.fetch_summary(self.d.journal, ev.agent_space_id, ev.execution_id, ev.summary_record_id)
         except journal.SummaryUnavailable as e:
-            self._notice(m.key, m, ev, N_SUMMARY, f"{e.reason}. Kiro 보고를 요청하지 않았다. Ops Agent 콘솔에서 조사 결과를 확인한다.")
+            self._notice(m.key, m, ev, N_SUMMARY, f"{e.reason}. 복구 승인 요청을 만들지 않았다. Ops Agent 콘솔에서 조사 결과를 확인한다.")
             return {**base, "result": "summary_unavailable"}
 
         others = [i for i in matching.incidents_in(summary) if i != m.incident_id]
         if others:
             self._notice(m.key, m, ev, N_CONFLICT,
-                         f"조사 요약에 다른 사건 번호가 있다({', '.join(others)}). 연결이 불확실하므로 Kiro 보고를 요청하지 않았다.")
+                         f"조사 요약에 다른 사건 번호가 있다({', '.join(others)}). 연결이 불확실하므로 복구 승인 요청을 만들지 않았다.")
             return {**base, "result": "match_conflict"}
 
         try:
@@ -201,86 +200,13 @@ class Processor:
             self.d.store.put(summary_key, mask.cut(summary, self.cfg.summary_max_chars).encode("utf-8"),
                              content_type="text/markdown; charset=utf-8")
         except (Unavailable, Precondition, ValueError) as e:
-            self._notice(m.key, m, ev, N_SUMMARY, f"조사 요약 저장 실패({type(e).__name__}). Kiro 보고를 요청하지 않았다.")
+            self._notice(m.key, m, ev, N_SUMMARY, f"조사 요약 저장 실패({type(e).__name__}). 복구 승인 요청을 만들지 않았다.")
             return {**base, "result": "summary_unavailable"}
 
-        rid = request_id(m.incident_id, ev.task_id)
-        now = self.d.now()
-        won = False
-
-        def claim(st: dict[str, Any]) -> bool:
-            nonlocal won
-            won = False
-            self._recheck(st, ev, m)
-            if st.get("report") is not None:
-                return False
-            if int(st.get("reopen_count") or 0) != 0:
-                raise st_mod.Abort("선점 직전 재발했다")
-            ie = st.get("investigation_event") or {}
-            if ie.get("task_id") != ev.task_id or ie.get("status") != "completed":
-                raise st_mod.Abort("조사 완료 기록이 없다")
-            st["report"] = {"status": "requested", "request_id": rid, "requested_at": timeutil.iso(now),
-                            "occurrence": 0, "bound_at": None}
-            st_mod.l4(st)["kiro_request"] = {"request_id": rid, "state": "sending", "task_id": ev.task_id,
-                                              "summary_key": summary_key, "requested_at": timeutil.iso(now)}
-            won = True
-            return True
-
-        try:
-            st_mod.mutate(self.d.store, m.key, claim, self.d.sleep)
-        except st_mod.Abort as e:
-            if "재발" in e.reason:
-                self._notice(m.key, m, ev, N_OCCURRENCE, "선점 직전 같은 사건이 재발했다. Kiro 보고와 복구 절차로 연결하지 않았다.")
-            emit(logging.WARNING, "보고서 요청 취소", incident_id=m.incident_id, reason=e.reason)
-            return {**base, "result": "aborted"}
-        except st_mod.Gone:
-            return {**base, "result": "aborted"}
-        if not won:
-            return {**base, "result": "report_exists"}
-
-        # ---- 여기부터 예외를 던지지 않는다 ----
-        try:
-            res = kiro.send(self.d.ssm, instance_id=self.cfg.kiro_instance_id, document=self.cfg.ssm_document,
-                            document_version=self.cfg.ssm_document_version,
-                            timeout_seconds=self.cfg.ssm_timeout_seconds,
-                            parameters={"IncidentId": [m.incident_id], "StateKey": [m.key], "RequestId": [rid],
-                                        "TaskId": [ev.task_id], "SummaryKey": [summary_key]},
-                            comment=f"IncidentOps {m.incident_id} report", sleep=self.d.sleep)
-        except Exception as e:  # noqa: BLE001 - send 는 예외를 내지 않지만 마지막 방어
-            res = kiro.Result(kiro.UNCERTAIN, 1, code=type(e).__name__)
-        emit(logging.INFO, "Kiro 실행 요청 결과", incident_id=m.incident_id, outcome=res.outcome, attempts=res.attempts,
-             code=res.code)
-        self._record_send(m, ev, rid, res)
-        return {**base, "result": "kiro_" + res.outcome}
-
-    def _record_send(self, m: matching.Match, ev: events.InvestigationEvent, rid: str, res: kiro.Result) -> None:
-        now = timeutil.iso(self.d.now())
-
-        def rec(st: dict[str, Any]) -> bool:
-            kr = st_mod.l4(st).get("kiro_request")
-            if not isinstance(kr, dict) or kr.get("request_id") != rid:
-                return False
-            kr.update({"state": res.outcome, "attempts": res.attempts, "finished_at": now})
-            if res.command_id:
-                kr["command_id"] = res.command_id
-            if res.code:
-                kr["code"] = res.code
-            rep = st.get("report")
-            if res.outcome == kiro.FAILED:
-                if isinstance(rep, dict) and rep.get("request_id") == rid and rep.get("status") == "requested":
-                    rep["status"] = "failed"  # 실행되지 않은 것이 확실하다: report_timeout 과 중복 보고하지 않는다
-                st_mod.add_notice(st, f"{N_KIRO_FAILED}-{rid}", N_KIRO_FAILED, f"SendCommand 실패({res.code})")
-            elif res.outcome == kiro.UNCERTAIN:
-                # report 는 requested 로 둔다: Kiro 가 실제로 실행됐으면 L5 가 bound 로, 아니면 Collector 가 report_timeout 으로 알린다
-                st_mod.add_notice(st, f"{N_KIRO_UNCERTAIN}-{rid}", N_KIRO_UNCERTAIN,
-                                  f"SendCommand 결과 불확실({res.code}). 중복 실행을 막기 위해 다시 보내지 않았다.")
-            return True
-
-        try:
-            st_mod.mutate(self.d.store, m.key, rec, self.d.sleep)
-        except Exception as e:  # noqa: BLE001 - 기록 실패는 Collector report_timeout 이 대신 잡는다
-            emit(logging.ERROR, "Kiro 요청 결과 기록 실패(다시 보내지 않는다)", incident_id=m.incident_id,
-                 outcome=res.outcome, err=mask.err(e))
+        res = self.d.proposer.run(m.key, m.incident_id, request_id(m.incident_id, ev.task_id), summary)
+        emit(logging.INFO, "승인 요청 판단", incident_id=m.incident_id, outcome=res.outcome, reason=res.reason,
+             action=res.action_id[:12])
+        return {**base, "result": "approval_" + res.outcome}
 
     # ---- 연결할 수 없는 조사 ----
     def _unlinked(self, ev: events.InvestigationEvent, m: matching.Match,
@@ -316,7 +242,7 @@ class Processor:
                 self.d.store.put(key, st_mod.encode(rec), if_match=etag)
             except (Precondition, Unavailable):
                 pass
-            raise  # 게시 전 실패: Lambda 재시도가 failed 기록을 넘겨받아 다시 게시한다(Kiro 와 무관)
+            raise  # 게시 전 실패: Lambda 재시도가 failed 기록을 넘겨받아 다시 게시한다
         rec.update({"status": "posted", "slack_ts": ts, "posted_at": timeutil.iso(self.d.now())})
         try:
             self.d.store.put(key, st_mod.encode(rec), if_match=etag)
@@ -360,6 +286,6 @@ class Processor:
             f"- 사유: {reason}",
             f"- 후보(미확정): {', '.join(parts) if parts else '없음'}",
             f"- 기록: {key}",
-            "Kiro 보고와 자동 복구는 진행하지 않았다. 사람이 조사 결과를 확인하고 사건과 연결한다.",
+            "복구 승인 요청은 만들지 않았다. 사람이 조사 결과를 확인하고 사건과 연결한다.",
         ]
         return mask.text("\n".join(lines))

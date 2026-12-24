@@ -1,12 +1,12 @@
-"""사건 상태 객체(state/open/<key>.json, schema 1) 읽기·조건부 갱신. L4 `ioevent/state.py` 의 공통 부분 사본이다.
+"""사건 상태 객체(state/open/<key>.json, schema 1) 읽기·조건부 갱신. L4 `ioevent/state.py` 의 공통 부분 사본이다. L4 의 승인 요청(propose.py)도 이 모듈을 쓴다.
 
 형식은 Collector `internal/incident/state.go` 와 golden 파일(testdata/state_v1*.json)이 정한다.
 - 상태를 dict 그대로 읽고 L5 가 맡은 필드만 고친다. 다른 구성 요소가 쓴 필드와 모르는 필드는 그대로 남는다.
 - Go State 는 최상위의 모르는 필드만 보존한다(중첩 객체 안의 모르는 키는 Collector 가 다시 쓸 때 사라진다).
   그래서 thread·report·pending_action·last_action 에는 Go 구조체에 있는 키만 쓰고, L5 전용 기록은 최상위 `approval_executor` 에 둔다.
 
-L5 가 쓰는 필드: thread(Kiro 보고서 등록), report(bound·message_ts·bound_at), pending_action, last_action,
-approval_executor(L5 전용: 조치안 버전·확인 메시지, 실행 중 표시, 등록 주체).
+approver 가 쓰는 필드: thread, report(requested·bound·skipped·failed), pending_action, last_action,
+approval_executor(전용: 승인 요청 판단, 조치안 버전, 실행 중 표시).
 """
 
 from __future__ import annotations

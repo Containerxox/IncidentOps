@@ -1,0 +1,8 @@
+# 새 복구 경로(L4 읽기 RBAC, 승인 수신기). 루트 kustomization.yaml 에 넣지 않는다:
+# Argo 앱 incidentops 는 main 의 k8s/ 를 자동 동기화하므로, 루트에 넣으면 push 만으로 배포된다.
+# T7 에서 Terraform apply·비밀·이미지·Config 값 주입이 끝난 뒤 루트 resources 에 "- recovery" 를 더한다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - rbac-event-handler.yaml
+  - listener.yaml

@@ -92,3 +92,6 @@ kiro/tests/
 !kiro/prompts/remediator.md
 !kiro/runbooks/
 !kiro/runbooks/*.md
+
+# 승인 수신기: 실행에 필요한 코드·Dockerfile 만 추적한다(시험은 로컬 전용)
+listener/tests/

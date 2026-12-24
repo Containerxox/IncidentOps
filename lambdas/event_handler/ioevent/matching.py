@@ -1,6 +1,6 @@
 """조사(task_id)와 사건(INC) 매칭.
 
-강한 근거(Kiro 실행으로 이어질 수 있는 것)는 세 가지뿐이다. 위에서부터 본다.
+강한 근거(복구 승인 요청으로 이어질 수 있는 것)는 세 가지뿐이다. 위에서부터 본다.
   1. linked       : 열린 상태 중 task_id 가 이미 이 조사로 확정된 것이 정확히 1개(앞선 이벤트에서 webhook_id·reference_id 로 확정).
   2. webhook_id   : 웹훅 응답에서 Collector 가 남긴 후보(webhook_response_id)가 이벤트의 task_id 와 **정확히 같다**.
                     같다는 사실이 "그 응답 ID 가 실제 조사 ID 였다"는 확인이다. 같지 않으면 후보는 근거가 아니다.
@@ -13,7 +13,7 @@
 이전 발생 차단
   - 상태 키가 쿨다운 뒤 새 INC 로 바뀌면, 이전 INC 의 조사는 새 상태의 task_id·webhook_response_id 와 같을 수 없으므로 연결되지 않는다.
   - 조사가 사건보다 먼저 만들어졌으면(created_at < opened_at - 허용 오차) 연결하지 않는다.
-  - 같은 INC 의 재발(reopen_count > 0)은 매칭은 하되 Kiro 를 부르지 않는다(processor). Collector 는 재발 때 조사를 새로 시작하지 않으므로
+  - 같은 INC 의 재발(reopen_count > 0)은 매칭은 하되 승인 요청을 만들지 않는다(processor). Collector 는 재발 때 조사를 새로 시작하지 않으므로
     이 조사는 이전 발생의 것이다.
 """
 

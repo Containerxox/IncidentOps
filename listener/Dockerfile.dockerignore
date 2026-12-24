@@ -1,0 +1,5 @@
+**
+!lambdas/approval_executor/approver/**
+!listener/iolistener/**
+!listener/requirements.txt
+**/__pycache__

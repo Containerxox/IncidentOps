@@ -1,7 +1,6 @@
-"""Lambda 진입점(handler.lambda_handler). Kiro Crew 가 동기 호출(Invoke)한다. 예약 동시성 1(R5).
+"""Lambda 진입점(handler.lambda_handler). 승인 수신기(EKS Pod)가 동기 호출(Invoke)한다. 예약 동시성 없음: 중복 실행은 S3 조건부 쓰기로 막는다(R5).
 
-요청: {"op": "register_report", "channel": "<채널 ID>", "ts": "<메시지 ts>"}
-      {"op": "execute", "channel": "<채널 ID>", "thread_ts": "<정식 스레드 ts>"}
+요청: {"op": "execute", "channel": "<채널 ID>", "thread_ts": "<승인 요청 스레드 ts>"}
 그 밖의 값은 읽지 않는다. 응답은 결과 종류와 사유(마스킹)만 돌려준다.
 """
 
@@ -12,7 +11,7 @@ from typing import Any
 
 import boto3
 
-from approver import audit, github, kube, slack
+from approver import audit, kube, slack
 from approver.config import Config
 from approver.service import Deps, Service
 from approver.store import S3Store
@@ -30,7 +29,6 @@ def build(cfg: Config) -> Service:
     deps = Deps(
         store=S3Store(session.client("s3"), cfg.bucket),
         slack=slack.Client(lambda: slack.token_from_secret(sm, cfg.slack_token_secret)),
-        github=github.Client(cfg.github_repo, lambda: github.app_secret(sm, cfg.github_app_secret)),
         kube=kube.Client(cfg.eks_endpoint, cfg.eks_ca_pem,
                          lambda: kube.eks_token(session.get_credentials(), cfg.eks_cluster, cfg.region)),
     )

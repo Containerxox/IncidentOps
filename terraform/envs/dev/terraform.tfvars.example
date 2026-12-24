@@ -7,23 +7,21 @@ pg_project_name = "parking-guardian" # PG bootstrap 의 project_name
 # 구성 요소별 활성화. 필요한 수동 구성이 끝난 뒤에만 true 로 바꾼다(L6 문서 §실습 순서).
 enable_collector         = false # PG Dev 클러스터 + Secrets(collector-token, ops-agent-webhook, slack-bot)
 enable_kiro_host         = false # PG Dev VPC·EKS. Kiro EC2·IAM·SG·SSM 문서(kiro_host.tf)
-enable_event_handler     = false # Agent Space + enable_kiro_host
-enable_approval_executor = false # PG Dev VPC·EKS + Slack·GitHub App
+enable_event_handler     = false # Agent Space + PG Dev VPC·EKS. EventBridge 규칙은 event_rule_enabled 로 켠다
+enable_approval_executor = false # PG Dev VPC·EKS + Slack 승인자
+enable_listener          = false # enable_approval_executor + Secrets listener-slack + 수신기 이미지
+event_rule_enabled       = false
+# test_workloads = [] # T7 시험 동안만
 
 # Slack(EXT). 채널·사용자·봇 ID 는 비밀이 아니다
 # slack_channel_id        = "C0123456789"
 # approver_slack_user_ids = ["U0123456789"]
-# kiro_slack_bot_id       = "B0123456789"
+# approval_bot_id         = "B0123456789" # IncidentOps 봇
 
 # L4(CON)
 # agent_space_id    = "<Agent Space ID>"
 
-# L5(EXT)
-# config_repo       = "<owner>/<repo>"
-# kiro_github_login = "<kiro-app-slug>[bot]"
-
 # L5 동시성·시간(기본값이 설계값이다)
-# approval_executor_reserved_concurrency = 1
 # approval_executor_timeout_seconds      = 120
 # approval_executor_stale_seconds        = 300
 

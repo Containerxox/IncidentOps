@@ -1,0 +1,3 @@
+# 승인 수신기(EKS Pod) 의존성. approver 패키지는 lambdas/approval_executor 의 소스를 이미지에 함께 넣는다.
+boto3==1.45.5
+slack_sdk==3.53.0

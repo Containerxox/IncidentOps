@@ -7,7 +7,12 @@ from typing import Any
 
 import boto3
 
-from ioevent import backlog, kiro, slack
+from approver import kube
+from approver import slack as approver_slack
+from approver.config import ProposeConfig
+from approver.propose import Deps as ProposeDeps, Proposer
+from approver.store import S3Store as ApproverStore
+from ioevent import backlog, slack
 from ioevent.config import Config
 from ioevent.processor import Deps, Processor
 from ioevent.store import S3Store
@@ -19,15 +24,23 @@ _processor: Processor | None = None
 
 
 def build(cfg: Config) -> Processor:
-    """클라이언트를 만든다(네트워크 호출 없음). SSM 만 자동 재시도를 끈다(kiro.client_config)."""
-    sm = boto3.client("secretsmanager")
-    poster = slack.Poster(lambda: slack.token_from_secret(sm, cfg.slack_token_secret), cfg.slack_channel)
+    """클라이언트를 만든다(네트워크 호출 없음). 비밀값은 처음 쓸 때 읽는다. EKS 권한은 읽기뿐이다."""
+    session = boto3.session.Session()
+    sm = session.client("secretsmanager")
+    s3 = session.client("s3")
+
+    def token() -> str:
+        return slack.token_from_secret(sm, cfg.slack_token_secret)
+
+    cluster = kube.Client(cfg.eks_endpoint, cfg.eks_ca_pem, lambda: kube.eks_token(session.get_credentials(), cfg.eks_cluster, cfg.region))
+    proposer = Proposer(ProposeConfig.from_env(),
+                        ProposeDeps(store=ApproverStore(s3, cfg.bucket), slack=approver_slack.Client(token), kube=cluster))
     deps = Deps(
-        store=S3Store(boto3.client("s3"), cfg.bucket),
-        journal=boto3.client("devops-agent"),
-        backlog=boto3.client("devops-agent", config=backlog.client_config()),
-        ssm=boto3.client("ssm", config=kiro.client_config()),
-        slack=poster,
+        store=S3Store(s3, cfg.bucket),
+        journal=session.client("devops-agent"),
+        backlog=session.client("devops-agent", config=backlog.client_config()),
+        proposer=proposer,
+        slack=slack.Poster(token, cfg.slack_channel),
     )
     return Processor(cfg, deps)
 

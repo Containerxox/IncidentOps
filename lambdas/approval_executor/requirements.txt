@@ -1,3 +1,2 @@
+# Lambda 배포 묶음에 함께 넣는다. 1.45.5: S3 PutObject IfMatch/IfNoneMatch 지원 확인(2026-12-20, python:3.14).
 boto3==1.45.5
-cryptography==51.0.1
-PyYAML==6.0.5

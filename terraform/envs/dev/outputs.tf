@@ -22,23 +22,33 @@ output "collector_role_arn" {
 }
 
 output "event_handler_function_arn" {
-  description = "EventBridge 규칙(CON)의 대상"
+  description = "EventBridge 규칙(eventbridge.tf)의 대상"
   value       = var.enable_event_handler ? aws_lambda_function.event_handler[0].arn : null
 }
 
 output "approval_executor_function_arn" {
-  description = "Kiro 인스턴스 역할(CON)의 lambda:InvokeFunction 리소스. 이 함수 하나만 허용한다"
+  description = "승인 수신기가 부르는 함수"
   value       = var.enable_approval_executor ? aws_lambda_function.approval_executor[0].arn : null
 }
 
 output "approval_executor_role_arn" {
-  description = "EKS access entry(CON)의 주체. kubernetesGroups = [approval_executor_k8s_group], access policy 는 연결하지 않는다"
+  description = "L5 실행 역할(access entry 는 eks_access.tf)"
   value       = var.enable_approval_executor ? aws_iam_role.approval_executor[0].arn : null
 }
 
 output "approval_executor_k8s_group" {
   description = "access entry 의 Kubernetes 그룹. k8s/rbac/approval-executor.yaml 의 RoleBinding subject 와 같아야 한다"
   value       = "incidentops-approval-executor"
+}
+
+output "event_handler_k8s_group" {
+  description = "L4 access entry 의 Kubernetes 그룹. k8s/recovery/rbac-event-handler.yaml 의 subject 와 같아야 한다"
+  value       = "incidentops-event-handler"
+}
+
+output "listener_ecr_repository_url" {
+  description = "승인 수신기 이미지 push 대상"
+  value       = aws_ecr_repository.listener.repository_url
 }
 
 output "kiro_instance_id" {
@@ -52,6 +62,6 @@ output "kiro_role_arn" {
 }
 
 output "kiro_ssm_document_name" {
-  description = "L4 가 부르는 SSM 문서(이 스택 소유)"
+  description = "Kiro 실행 SSM 문서(T8 삭제 대상)"
   value       = var.enable_kiro_host ? aws_ssm_document.kiro_run[0].name : null
 }

@@ -33,15 +33,9 @@ variable "enable_collector" {
 }
 
 variable "enable_event_handler" {
-  description = "이벤트 처리 Lambda(L4). Agent Space 가 준비되고 Kiro 호스트(enable_kiro_host)를 켠 뒤 켠다."
+  description = "이벤트 처리 Lambda(L4)와 EventBridge 규칙(기본 비활성). Agent Space 와 PG Dev VPC·EKS 가 있어야 한다."
   type        = bool
   default     = false
-
-  validation {
-    # L4 는 이 스택이 만든 Kiro 인스턴스·SSM 문서를 직접 참조한다(수동 ID 변수 없음, 2026-12-23 결정 6)
-    condition     = !var.enable_event_handler || var.enable_kiro_host
-    error_message = "L4 를 켜려면 enable_kiro_host = true 여야 한다(Kiro EC2·SSM 문서를 먼저 만든다)."
-  }
 }
 
 variable "enable_kiro_host" {
@@ -51,9 +45,39 @@ variable "enable_kiro_host" {
 }
 
 variable "enable_approval_executor" {
-  description = "승인 실행 Lambda(L5). PG Dev VPC·EKS 가 있어야 하고, Slack·GitHub App 정보가 필요하다."
+  description = "승인 실행 Lambda(L5). PG Dev VPC·EKS 가 있어야 하고, Slack 승인자·봇 ID 가 필요하다."
   type        = bool
   default     = false
+}
+
+variable "enable_listener" {
+  description = "승인 수신기의 Pod Identity 역할·연결. L5 와 PG Dev EKS 가 있어야 한다. ECR 저장소는 이 스위치와 무관하게 보존한다."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.enable_listener || var.enable_approval_executor
+    error_message = "수신기를 켜려면 enable_approval_executor = true 여야 한다(호출할 L5 가 있어야 한다)."
+  }
+}
+
+variable "event_rule_enabled" {
+  description = "DevOps Agent 조사 이벤트 규칙을 활성화한다. 기본 false(규칙은 만들되 DISABLED)."
+  type        = bool
+  default     = false
+}
+
+variable "test_workloads" {
+  description = "실환경 시험(T7) 동안만 Pod 삭제 대상에 더하는 시험용 Deployment 이름. 기본 빈 목록. L4·L5 에 같은 값이 간다."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([for w in var.test_workloads :
+      can(regex("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", w)) && !contains(["backend", "frontend", "inference-worker", "relay"], w)
+    ])
+    error_message = "test_workloads 는 실제 서비스가 아닌 Deployment 이름만 넣는다."
+  }
 }
 
 # ---------------------------------------------------------------- Secrets Manager 비밀 이름(CON). 값이 아니라 이름이다
@@ -63,14 +87,14 @@ variable "secret_names" {
     collector_token   = string # Alertmanager -> Collector Bearer. ESO 가 읽는다(I11)
     ops_agent_webhook = string # Ops Agent 웹훅 URL·서명 비밀. Collector 가 직접 읽는다
     slack_bot         = string # IncidentOps 봇 토큰. Collector·L4·L5 가 읽는다
-    approver_app      = string # Approver GitHub App 키. L5 만 읽는다
+    listener_slack    = string # 승인 수신기 Slack 토큰 {"token","app_token"}. 수신기만 읽는다
     kiro_slack        = string # Kiro Crew Slack 봇·App-level 토큰 {"token","app_token"}. Kiro 호스트만 읽는다(B2, 값은 사용자가 콘솔에서)
   })
   default = {
     collector_token   = "incidentops/dev/collector-token"
     ops_agent_webhook = "incidentops/dev/ops-agent-webhook"
     slack_bot         = "incidentops/dev/slack-bot"
-    approver_app      = "incidentops/dev/approver-app"
+    listener_slack    = "incidentops/dev/listener-slack"
     kiro_slack        = "incidentops/dev/kiro-slack"
   }
 
@@ -118,51 +142,14 @@ variable "approver_slack_user_ids" {
   }
 }
 
-variable "kiro_slack_bot_id" {
-  description = "Kiro Crew Slack 앱의 봇 ID(B…). 보고서 작성자 확인."
+variable "approval_bot_id" {
+  description = "IncidentOps Slack 봇의 bot_id(B…). L4 가 게시한 승인 요청만 L5 가 인정한다. 비밀이 아니다."
   type        = string
   default     = ""
 
   validation {
-    condition     = !var.enable_approval_executor || can(regex("^[A-Z0-9]{5,20}$", var.kiro_slack_bot_id))
-    error_message = "L5 를 켜려면 kiro_slack_bot_id 가 필요하다."
-  }
-}
-
-variable "config_repo" {
-  description = "PR 병합 대상 Config 저장소(<owner>/<repo>)."
-  type        = string
-  default     = ""
-
-  validation {
-    condition     = !var.enable_approval_executor || can(regex("^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$", var.config_repo))
-    error_message = "L5 를 켜려면 config_repo(<owner>/<repo>)가 필요하다."
-  }
-}
-
-variable "kiro_github_login" {
-  description = "Kiro GitHub App 이 만든 PR 의 작성자 login(<slug>[bot])."
-  type        = string
-  default     = ""
-
-  validation {
-    condition     = !var.enable_approval_executor || can(regex("^[A-Za-z0-9-]{1,80}\\[bot\\]$", var.kiro_github_login))
-    error_message = "L5 를 켜려면 kiro_github_login(<slug>[bot])이 필요하다."
-  }
-}
-
-variable "approval_executor_reserved_concurrency" {
-  description = <<-EOT
-    L5 예약 동시성. 기본 1(설계). 동시에 하나만 실행한다(중복 실행은 S3 선점으로도 막는다).
-    0 이하·해제는 허용하지 않는다: 할당량이 부족해도 사용자 승인 없이 제한을 없애지 않는다(코드 변경이 필요).
-    계정 동시성 할당량에서 설정 가능한지는 묶음 A 에서 확인한다(Lambda 는 예약하지 않은 동시성을 최소 100 남겨야 한다 [확인 필요]).
-  EOT
-  type        = number
-  default     = 1
-
-  validation {
-    condition     = var.approval_executor_reserved_concurrency >= 1 && floor(var.approval_executor_reserved_concurrency) == var.approval_executor_reserved_concurrency
-    error_message = "예약 동시성은 1 이상의 정수여야 한다(제거하려면 승인 후 코드를 바꾼다)."
+    condition     = (!var.enable_event_handler && !var.enable_approval_executor) || can(regex("^B[A-Z0-9]{4,19}$", var.approval_bot_id))
+    error_message = "L4 또는 L5 를 켜려면 approval_bot_id(B…)가 필요하다."
   }
 }
 

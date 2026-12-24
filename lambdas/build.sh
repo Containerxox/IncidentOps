@@ -4,10 +4,10 @@
 # 사용법(저장소 루트, Git Bash 또는 Linux):  bash lambdas/build.sh [event_handler|approval_executor ...]
 #   인자를 주지 않으면 둘 다 만든다. 결과물 lambdas/dist/ 는 Git 에 올리지 않는다(.gitignore 의 dist/).
 #
-# 왜 Docker 인가: cryptography·cffi·PyYAML 은 컴파일된 바이너리(.so)가 들어 있다. Lambda(python3.14, x86_64,
-# Amazon Linux 2023)와 같은 CPU·Python 버전에서 받은 wheel 이어야 한다. Windows 에서 pip 를 돌리면 Windows 용 바이너리가 들어간다.
+# 왜 Docker 인가: Lambda(python3.14, x86_64, Amazon Linux 2023)와 같은 Python 에서 의존성을 받고 import 를 시험한다.
 #
 # 묶음 내용: handler.py + 패키지 폴더(ioevent/ 또는 approver/) + requirements.txt 의 의존성.
+# event_handler 는 approval_executor/approver 도 함께 넣는다(대상 선정·조건 규칙을 L5 와 같은 소스로 쓴다).
 # 넣지 않는 것: tests/, README·*.md, __pycache__, *.pyc
 # 재현성: 파일을 이름순으로 넣고 수정 시각을 고정한다. 같은 소스·같은 의존성 버전이면 SHA256 이 같다.
 #   한계: requirements.txt 는 직접 의존성만 고정한다(botocore 등 간접 의존성은 pip 가 고른다). 실제 버전은 dist/<이름>.freeze.txt 에 남긴다.
@@ -37,13 +37,15 @@ for name in "${targets[@]}"; do
   trap 'rm -rf "$work"' EXIT
   cp "$src/handler.py" "$src/requirements.txt" "$work/"
   cp -r "$src/$pkg" "$work/$pkg"
+  extra=""
+  if [ "$name" = event_handler ]; then extra=approver; cp -r "$LAMBDAS/approval_executor/approver" "$work/approver"; fi
 
   echo "== $name: 의존성 설치(linux/amd64, wheel 만)"
   MSYS_NO_PATHCONV=1 docker run --rm --platform linux/amd64 -v "$(host_path "$work")":/w -w /w "$IMAGE" sh -euc '
     pip install --quiet --disable-pip-version-check --no-compile --only-binary=:all: -r requirements.txt -t /w/build
     pip freeze --path /w/build > /w/freeze.txt
     cp handler.py /w/build/
-    cp -r '"$pkg"' /w/build/'"$pkg"'
+    for d in '"$pkg $extra"'; do cp -r "$d" "/w/build/$d"; done
     python - <<"PY"
 import os, zipfile
 root = "/w/build"
@@ -78,7 +80,7 @@ assert callable(handler.lambda_handler)
 for m in sys.argv[1:]:
     importlib.import_module(m)
 print("import ok:", ", ".join(sys.argv[1:]))
-' "$pkg" boto3 $( [ "$name" = approval_executor ] && echo "cryptography.hazmat.primitives.asymmetric.padding yaml" )
+' "$pkg" $extra boto3
 
   cp "$work/out.zip" "$DIST/$name.zip"
   cp "$work/freeze.txt" "$DIST/$name.freeze.txt"

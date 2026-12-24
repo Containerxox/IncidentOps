@@ -12,10 +12,10 @@
 #   AmazonSSMManagedInstanceCore(AWS 관리형, 결정 2): SSM 에이전트 등록·Run Command·Session Manager.
 #                 이 정책에는 ssm:GetParameter(s) 가 리소스 * 로 들어 있다. 이 계정에서 IncidentOps 가 쓰는 Parameter 는 없고,
 #                 다른 Parameter(PG 가 쓰는 값 포함)도 읽을 수 있게 되는 한계가 있다 → B1_KIRO_HOST_TF_PLAN §10
-#   lambda:InvokeFunction        L5 함수 하나(이름으로 ARN 고정. 함수가 아직 없어도 정책은 유효하다)
+#   lambda:InvokeFunction 은 없다(2026-12-24 제거): L5 를 부르는 것은 승인 수신기뿐이다. Kiro 자료·EC2 는 T8 까지 보존한다
 #   secretsmanager:GetSecretValue Kiro Slack 비밀 하나(-?????? 접미사까지만). 값은 사용자가 콘솔에서 넣는다(State 에 없음)
 #   EKS: IAM 권한이 아니라 access entry(아래) + AmazonEKSViewPolicy 를 parking-guardian 네임스페이스에만
-# 없는 것: S3 쓰기·삭제, sts:AssumeRole, eks:*(IAM), 다른 Lambda·비밀, iam:PassRole
+# 없는 것: S3 쓰기·삭제, sts:AssumeRole, eks:*(IAM), Lambda 호출, 다른 비밀, iam:PassRole
 # B7 로 미룬 것: Kiro GitHub App 비밀 읽기. config_pr_enabled=false 인 동안 코드가 읽지 않는다(prepare·publish 가 막음, 조회는 지연)
 
 locals {
@@ -44,13 +44,6 @@ locals {
         Effect   = "Allow"
         Action   = ["s3:ListBucket"]
         Resource = [aws_s3_bucket.evidence.arn]
-      },
-      {
-        # Kiro 가 부르는 유일한 Lambda: L5(register_report·execute). 한정자 없는 ARN 하나(별칭·버전 호출 불가)
-        Sid      = "CallApprovalExecutorOnly"
-        Effect   = "Allow"
-        Action   = ["lambda:InvokeFunction"]
-        Resource = ["arn:${local.partition}:lambda:${local.region}:${local.account_id}:function:${local.approval_executor_name}"]
       },
       {
         Sid      = "ReadOwnSecrets"

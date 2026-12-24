@@ -1,4 +1,4 @@
-"""HTTPS 호출(표준 라이브러리 urllib). Slack·GitHub·Kubernetes API 가 같이 쓴다.
+"""HTTPS 호출(표준 라이브러리 urllib). Slack·Kubernetes API 가 같이 쓴다.
 
 변경 요청(Pod 삭제, 병합, 상태 기록)은 결과를 세 가지로 나눠야 한다.
   - 응답을 받음: 상태 코드로 판단한다(Response).

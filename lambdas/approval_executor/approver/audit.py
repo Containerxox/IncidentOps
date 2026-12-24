@@ -29,8 +29,7 @@ _NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _VERSION = re.compile(r"^(?:\$LATEST|[0-9]{1,10})$")
 _STREAM = re.compile(r"^[0-9/]{10}/[A-Za-z0-9_$\[\]./-]{1,200}$")
 _UID = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
-_SHA = re.compile(r"^[0-9a-f]{40}$")
-REQUEST_ID_HEADERS = ("audit-id", "x-github-request-id")  # Kubernetes API 서버, GitHub
+REQUEST_ID_HEADERS = ("audit-id",)  # Kubernetes API 서버
 
 
 def _match(pattern: re.Pattern[str], v: Any) -> str:
@@ -86,7 +85,7 @@ class Trace:
 
 
 def response_ids(r: http.Response) -> dict[str, str]:
-    """응답에서 식별자만 꺼낸다: 서버 요청 ID, 삭제된 Pod 의 UID, merge SHA. 형식이 다르면 넣지 않는다."""
+    """응답에서 식별자만 꺼낸다: 서버 요청 ID, 삭제된 Pod 의 UID. 형식이 다르면 넣지 않는다."""
     out: dict[str, str] = {}
     try:
         heads = {str(k).lower(): v for k, v in r.headers.items()}
@@ -96,8 +95,7 @@ def response_ids(r: http.Response) -> dict[str, str]:
         meta, details = data.get("metadata"), data.get("details")
         uid = _match(_UID, meta.get("uid") if isinstance(meta, dict) else None) or \
             _match(_UID, details.get("uid") if isinstance(details, dict) else None)
-        sha = _match(_SHA, data.get("sha")) if data.get("merged") is True else ""
-        out = {k: v for k, v in (("server_request_id", rid), ("response_uid", uid), ("response_merge_sha", sha)) if v}
+        out = {k: v for k, v in (("server_request_id", rid), ("response_uid", uid)) if v}
     except Exception:  # noqa: BLE001 - 식별자를 못 읽어도 요청 결과는 그대로다
         pass
     return out
@@ -201,17 +199,3 @@ def save_result(store: Store, key: str, rec: dict[str, Any], etag: str, sleep: C
 
 def _json(data: Any) -> bytes:
     return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-
-
-def approval_status(calls: list[dict[str, Any]]) -> dict[str, str]:
-    """GitHub 승인 상태의 기록(success)·회수(failure) 결과. yes | no | unknown | not_requested."""
-    def of(op: str) -> str:
-        c = next((c for c in reversed(calls) if c.get("operation") == op), None)
-        if c is None:
-            return "not_requested"
-        if c["outcome"] == "not_sent":
-            return "no"
-        if c["outcome"] != "response" or c["http_status"] >= 500:
-            return "unknown"
-        return "yes" if c["http_status"] == 201 else "no"
-    return {"recorded": of("approval_status"), "revoked": of("approval_revoke")}

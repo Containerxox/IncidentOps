@@ -39,7 +39,7 @@ type Settings struct {
 	NoTaskAfter time.Duration // [가정] 웹훅 성공 후 확정 조사 ID 가 이 시간 동안 없으면 보고
 
 	InvestigationTimeout time.Duration // [가정] 조사 연결 후 끝난 이벤트가 이 시간 동안 없으면 보고(60분)
-	ReportTimeout        time.Duration // [가정] Kiro 요청 후 최초 보고서 등록이 이 시간 동안 없으면 보고(30분)
+	ReportTimeout        time.Duration // [가정] 승인 요청 선점 후 완료가 이 시간 동안 없으면 보고(30분)
 	RecoveryCheckAfter   time.Duration // [가정] 복구 적용 확인 후 알림 상태를 볼 때까지(15분)
 	ApplyDeadline        time.Duration // [가정] 복구 실행 후 적용(Argo 동기화·롤링 업데이트) 확인을 기다리는 한도(30분)
 	NodeJournal          bool          // 노드 journal Loki 질의(Config I8 적용 뒤 true)

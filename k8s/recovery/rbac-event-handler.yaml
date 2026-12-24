@@ -1,0 +1,50 @@
+# 이벤트 처리 Lambda(L4)의 Kubernetes 권한. 읽기(get·list)만 있다. delete·patch·exec·secrets 는 없다.
+# IAM 역할과의 연결: TF-IO eks_access.tf(kubernetesGroups = [incidentops-event-handler], access policy 없음).
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: incidentops-event-handler-read
+  namespace: parking-guardian
+  labels:
+    app.kubernetes.io/part-of: incidentops
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets", "deployments"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: incidentops-event-handler-read
+  namespace: parking-guardian
+  labels:
+    app.kubernetes.io/part-of: incidentops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: incidentops-event-handler-read
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: incidentops-event-handler
+---
+# Alertmanager 조회는 L5 와 같은 Role(rbac/approval-executor.yaml, services/proxy get 하나)을 L4 그룹에도 묶는다
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: incidentops-event-handler-alertmanager
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: incidentops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: incidentops-alertmanager-read
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: incidentops-event-handler

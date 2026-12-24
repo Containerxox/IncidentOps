@@ -4,7 +4,7 @@
 // 각 단계는 상태 객체의 steps[단계] 로 진행을 기록한다(pending -> done | failed | skipped). 프로세스가 중간에 죽어도
 // 감시 루프가 pending 단계를 다시 실행한다. "한 번만" 해야 하는 Ops Agent 웹훅은 S3 선점 객체(If-None-Match)를 먼저 만든 쪽만 보낸다.
 //
-// 정상 사건에서는 Slack 에 아무것도 게시하지 않는다. 최초 Slack 보고는 Kiro Crew 가 조사 결과 검토·복구안 준비 뒤에 한다.
+// 정상 사건에서는 Slack 에 아무것도 게시하지 않는다. 조사 보고는 DevOps Agent Slack 앱이 하고, 복구 승인 요청은 이벤트 처리 Lambda 가 한다.
 // Collector 는 자동화 예외(증거 저장 실패, 조사 시작 실패, 시간 초과 등)가 생겼을 때만 예외 스레드를 만든다.
 // 정식 스레드는 사건당 하나이며 상태 객체의 thread 필드를 조건부 쓰기로 먼저 차지한 쪽이 정한다.
 package pipeline
@@ -59,27 +59,25 @@ var NoticeText = map[string]string{
 	"investigation_blocked":   "조사 시작 안 함: 증거 파일을 S3에 저장하지 못했다. 증거 없이 조사를 시작하지 않는다. 수집기 로그와 S3 권한을 확인한다.",
 	"no_task":                 "조사 시작 확인 안 됨: 웹훅은 성공했지만 일정 시간 동안 확정된 조사 ID(task_id)가 연결되지 않았다. Ops Agent 콘솔에서 조사가 시작됐는지 확인한다.",
 	// Collector 감시 루프
-	"investigation_timeout": "조사 결과 대기 시간 초과: 조사가 연결됐지만 정해진 시간 안에 완료·실패 이벤트가 오지 않았다. Ops Agent 콘솔에서 조사 상태를 확인한다.",
-	"report_timeout":        "Kiro 보고서 미게시: Kiro Crew 실행을 요청했지만 정해진 시간 안에 최초 보고서가 등록되지 않았다(Kiro 실행, PR 생성 또는 Slack 게시 실패). Kiro EC2 상태와 로그를 확인하고 증거로 수동 대응한다.",
-	"recovery_confirmed":    "복구 확인 완료: 승인된 조치가 실제로 적용됐고 알림 조건이 해소된 것을 확인했다. 알림 조건 기준의 확인이며, 근본 원인이 해결됐다는 뜻은 아니다(임시 완화일 수 있다).",
-	"recovery_persist":      "복구 후 장애 지속 의심: 복구 적용 뒤 두 번 확인했지만 알림 조건이 계속 유지된다. 추가 조사가 필요하다.",
-	"recovery_unconfirmed":  "복구 결과 확인 필요: 복구 적용 또는 장애 해소를 확인하지 못했다(실패로 단정하지 않는다). Argo CD·롤아웃·알림 상태를 직접 확인한다.",
+	"investigation_timeout":   "조사 결과 대기 시간 초과: 조사가 연결됐지만 정해진 시간 안에 완료·실패 이벤트가 오지 않았다. Ops Agent 콘솔에서 조사 상태를 확인한다.",
+	"report_timeout":          "복구 승인 요청 미완료: 승인 요청을 만들기 시작했지만 정해진 시간 안에 끝나지 않았다. 이벤트 처리 Lambda 로그를 확인하고 증거로 수동 대응한다.",
+	"recovery_confirmed":      "복구 확인 완료: 승인된 조치가 실제로 적용됐고 알림 조건이 해소된 것을 확인했다. 알림 조건 기준의 확인이며, 근본 원인이 해결됐다는 뜻은 아니다(임시 완화일 수 있다).",
+	"recovery_persist":        "복구 후 장애 지속 의심: 복구 적용 뒤 두 번 확인했지만 알림 조건이 계속 유지된다. 추가 조사가 필요하다.",
+	"recovery_unconfirmed":    "복구 결과 확인 필요: 복구 적용 또는 장애 해소를 확인하지 못했다(실패로 단정하지 않는다). Argo CD·롤아웃·알림 상태를 직접 확인한다.",
+	"approval_request_failed": "복구 승인 요청 실패: Slack 게시 또는 기록에 실패했다. 자동으로 다시 요청하지 않는다. 증거와 조사 결과로 수동 대응한다.",
 	// 이벤트 처리 Lambda(L4)가 추가
-	"ops_failed":    "Ops Agent 조사 실패: 조사가 Failed 상태로 끝났다. 증거로 수동 조사한다.",
-	"ops_timed_out": "Ops Agent 조사 시간 초과: 조사가 Timed Out 상태로 끝났다. 증거로 수동 조사한다.",
-	"ops_cancelled": "Ops Agent 조사 취소: 조사가 Cancelled 상태로 끝났다. 필요하면 수동으로 다시 시작한다.",
-	"kiro_failed":   "Kiro 전달 실패: Kiro Crew 실행 요청(SSM)이 실패했다. Kiro EC2 상태를 확인한다.",
-	"kiro_uncertain": "Kiro 전달 결과 확인 필요: Kiro Crew 실행 요청(SSM)의 결과를 확정할 수 없다(응답 없음 또는 서버 오류). " +
-		"중복 실행을 막기 위해 다시 보내지 않았다. SSM Run Command 기록과 Kiro EC2 를 확인한다.",
-	"ops_linked":              "Ops Agent 조사 연결됨: 이 조사가 다른 조사·사건에 연결(Linked)돼 결과가 오지 않는다. Kiro 보고를 요청하지 않았다. Ops Agent 콘솔에서 연결 대상을 확인한다.",
-	"ops_summary_unavailable": "Ops Agent 조사 요약 확인 불가: 조사는 끝났지만 요약을 조회하거나 저장하지 못했다. Kiro 보고를 요청하지 않았다. Ops Agent 콘솔에서 조사 결과를 확인하고 수동 대응한다.",
-	"ops_occurrence_mismatch": "조사 결과가 현재 발생과 맞지 않음: 조사가 같은 사건의 이전 발생(재발 전)에 대한 것이다. 현재 장애의 Kiro 보고와 복구 절차로 연결하지 않았다. 필요하면 현재 증거로 새로 조사한다.",
-	"ops_match_conflict":      "조사와 사건의 연결 불확실: 조사 요약에 다른 사건 번호가 함께 나온다. Kiro 보고를 요청하지 않았다. 조사 결과를 확인해 어느 사건의 조사인지 사람이 판단한다.",
-	"ops_skipped":             "Ops Agent 조사 건너뜀: 조사가 Skipped 상태로 끝나 결과가 없다. Kiro 보고를 요청하지 않았다. 증거로 수동 조사한다.",
+	"ops_failed":              "Ops Agent 조사 실패: 조사가 Failed 상태로 끝났다. 증거로 수동 조사한다.",
+	"ops_timed_out":           "Ops Agent 조사 시간 초과: 조사가 Timed Out 상태로 끝났다. 증거로 수동 조사한다.",
+	"ops_cancelled":           "Ops Agent 조사 취소: 조사가 Cancelled 상태로 끝났다. 필요하면 수동으로 다시 시작한다.",
+	"ops_linked":              "Ops Agent 조사 연결됨: 이 조사가 다른 조사·사건에 연결(Linked)돼 결과가 오지 않는다. 복구 승인 요청을 만들지 않았다. Ops Agent 콘솔에서 연결 대상을 확인한다.",
+	"ops_summary_unavailable": "Ops Agent 조사 요약 확인 불가: 조사는 끝났지만 요약을 조회하거나 저장하지 못했다. 복구 승인 요청을 만들지 않았다. Ops Agent 콘솔에서 조사 결과를 확인하고 수동 대응한다.",
+	"ops_occurrence_mismatch": "조사 결과가 현재 발생과 맞지 않음: 조사가 같은 사건의 이전 발생(재발 전)에 대한 것이다. 현재 장애의 복구 승인 절차로 연결하지 않았다. 필요하면 현재 증거로 새로 조사한다.",
+	"ops_match_conflict":      "조사와 사건의 연결 불확실: 조사 요약에 다른 사건 번호가 함께 나온다. 복구 승인 요청을 만들지 않았다. 조사 결과를 확인해 어느 사건의 조사인지 사람이 판단한다.",
+	"ops_skipped":             "Ops Agent 조사 건너뜀: 조사가 Skipped 상태로 끝나 결과가 없다. 복구 승인 요청을 만들지 않았다. 증거로 수동 조사한다.",
 }
 
 // rootTodo 는 예외 스레드 루트에 붙이는 안내다.
-const rootTodo = "이 스레드가 이 사건의 정식 스레드다. Kiro 보고서와 승인은 이 스레드의 답글로만 유효하다."
+const rootTodo = "이 스레드가 이 사건의 정식 스레드다. 복구 승인 요청과 승인은 이 스레드에서만 유효하다."
 
 // statusReleased 는 요청을 보내지 않고 내려놓은 선점이다(다른 작업자가 넘겨받을 수 있다).
 const statusReleased = "released"
@@ -331,8 +329,8 @@ func (p *Pipeline) rootText(st *incident.State, first incident.Notice) string {
 }
 
 // exceptionThread 는 정식 스레드가 없을 때 자동화 예외 루트를 게시하고 그 ts 를 돌려준다. 루트에 담은 알림(first)은 처리한 것으로 지운다.
-// 상태 객체의 thread 필드를 If-Match 로 먼저 차지한 쪽만 게시한다. 승인 실행 Lambda 의 register_report 도 같은 필드를
-// 조건부로 갱신하므로 Kiro 보고서와 예외 루트가 둘 다 "정식 스레드"가 될 수는 없다(메시지 중복 가능성은 남는다, 한계).
+// 상태 객체의 thread 필드를 If-Match 로 먼저 차지한 쪽만 게시한다. 이벤트 처리 Lambda(L4)의 승인 요청도 같은 필드를
+// 조건부로 갱신하므로 승인 요청과 예외 루트가 둘 다 "정식 스레드"가 될 수는 없다(메시지 중복 가능성은 남는다, 한계).
 func (p *Pipeline) exceptionThread(ctx context.Context, token, key, id string, first incident.Notice) (string, error) {
 	now := p.now()
 	var existing string
@@ -580,7 +578,7 @@ func (p *Pipeline) maxChars() int {
 // notices 는 대기 중인 알림 문구를 정식 스레드에 쓴다.
 //   - 정식 스레드가 있으면 모두 답글로 쓴다.
 //   - 없으면 자동화 예외가 있을 때만 예외 루트를 만든다(첫 예외가 루트 내용). 정보성 알림(해소·재발)은 스레드가 생길 때까지 기다린다.
-//     그래서 정상 사건에서는 Kiro 보고서보다 먼저 Slack 에 아무것도 남지 않는다.
+//     그래서 정상 사건에서는 승인 요청보다 먼저 Slack 에 아무것도 남지 않는다.
 func (p *Pipeline) notices(ctx context.Context, key, id string) {
 	st, _, err := p.Mgr.Load(ctx, key)
 	if err != nil || st == nil || st.IncidentID != id || len(st.PendingNotices) == 0 {
