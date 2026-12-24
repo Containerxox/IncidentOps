@@ -4,7 +4,9 @@ EKS 는 읽기만 한다(L4 의 RBAC 에 delete 가 없다). 대상 Pod 는 EKS 
 - 확인(관문·대상·조건) 중의 조회 오류는 예외로 올린다. 아직 아무것도 쓰지 않았으므로 Lambda 재시도가 처음부터 다시 한다.
 - 선점(report) 뒤에는 예외를 올리지 않는다(재시도가 Slack 에 두 번 게시하지 않게 한다). 선점 뒤에 죽으면 report=requested 가
   남고 Collector 감시 루프(report_timeout)가 알린다.
-- 자동 복구 대상이 아니면 조용히 끝낸다(report=skipped, 사유는 상태와 로그). 사람에게는 DevOps Agent 의 조사 카드가 이미 있다.
+- 자동 복구 대상이 아니면 실행 계획·승인란 없는 조사 보고서를 한 번 게시한다(report=reporting -> skipped, 사유는 상태와 로그).
+  사건이 이미 해소·교체됐으면 게시하지 않고 기록만 남긴다.
+- 보고서에 쓰는 Agent 분석(report.diagnose)은 화면 표시용이다. 관문·대상 선정·승인 검증에는 쓰지 않는다.
 """
 
 from __future__ import annotations
@@ -16,7 +18,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
-from . import actions, config, directive, live, mask, rules, timeutil
+from . import actions, config, directive, live, mask, report, rules, timeutil
+from .kube import delete_call
 from .slack import SlackError
 from .state import Abort, Gone, decode, l5, mutate, obj
 from .store import Precondition, Store, Unavailable
@@ -51,7 +54,8 @@ class Proposer:
         self.cfg = cfg
         self.d = deps
 
-    def run(self, state_key: str, incident_id: str, request_id: str, summary: str) -> Result:
+    def run(self, state_key: str, incident_id: str, request_id: str, summary: str,
+            records: dict[str, Any] | None = None) -> Result:
         got = self.d.store.get(state_key)
         if got is None:
             return Result(SKIPPED, "사건 상태가 없다(해소됨)")
@@ -61,10 +65,19 @@ class Proposer:
         if st.get("report") is not None:
             return Result(EXISTS)
         why, act, info, warnings = self._select(st, incident_id, summary)
+        diag = self._diagnose(summary, records)
         if why:
-            return self._skip(state_key, incident_id, request_id, why)
+            return self._skip(state_key, st, incident_id, request_id, why, diag)
         assert act is not None
-        return self._post(state_key, st, incident_id, request_id, act, info, warnings)
+        return self._post(state_key, st, incident_id, request_id, act, info, warnings, diag)
+
+    def _diagnose(self, summary: str, records: dict[str, Any] | None) -> dict[str, str]:
+        """보고서 표시용. 해석에 실패해도 승인 절차는 그대로 진행한다."""
+        try:
+            return report.diagnose(summary, records)
+        except Exception as e:  # noqa: BLE001
+            log.warning(json.dumps({"event": "diagnose_failed", "error": mask.err(e)}))
+            return {"source": "none"}
 
     # ---- 확인(읽기만) ----
     def _select(self, st: dict[str, Any], inc: str, summary: str) -> tuple[str, actions.Action | None, dict[str, Any], list[str]]:
@@ -127,9 +140,51 @@ class Proposer:
         return {"status": status, "request_id": request_id, "requested_at": timeutil.iso(self.d.now()), "occurrence": 0,
                 "bound_at": None, **extra}
 
-    def _skip(self, skey: str, inc: str, rid: str, why: str) -> Result:
+    def _skip(self, skey: str, st: dict[str, Any], inc: str, rid: str, why: str, diag: dict[str, str]) -> Result:
+        """자동 복구 대상이 아니다. 조사 보고서를 한 번만 게시한다(report 를 먼저 선점해 재시도가 두 번 올리지 않게 한다)."""
         reason = mask.cut(why, 400)
+        try:
+            root = self._claim(skey, st, inc, rid, status="reporting")
+        except (Abort, Gone):
+            self._record_skip(skey, inc, rid, reason)  # 해소·교체됐거나 이미 처리한 사건: 게시하지 않는다
+            return Result(SKIPPED, reason)
+        ts = text = ""
+        try:
+            text = report.investigation_only(st, inc, diag, reason)
+            ts = self.d.slack.post(self.cfg.slack_channel, root, text)
+        except Exception as e:  # noqa: BLE001 - 게시 실패가 판단 결과(실행하지 않음)를 바꾸지 않는다
+            log.warning(json.dumps({"event": "report_post_failed", "incident": inc, "error": mask.err(e)}))
+        now = timeutil.iso(self.d.now())
 
+        def fn(s: dict[str, Any]) -> bool:
+            rep = obj(s, "report")
+            if s.get("incident_id") != inc or rep.get("request_id") != rid or rep.get("status") != "reporting":
+                return False
+            rep["status"] = "skipped"
+            th = obj(s, "thread")
+            ax = l5(s)
+            ax["proposal"] = {"state": "skipped", "reason": reason, "at": now}
+            ax["diagnosis"] = diag
+            if ts:
+                if th.get("status") != "posted":
+                    th.update({"status": "posted", "ts": ts, "posted_at": now})
+                    s["thread"] = th
+                ax["messages"] = {**obj(ax, "messages"), "report": {"ts": ts, "text": text}}
+            else:
+                if th.get("status") == "claimed" and th.get("owner") == "approval":
+                    th.update({"status": "failed", "error": "report post failed"})
+                pending = s.get("pending_notices") if isinstance(s.get("pending_notices"), list) else []
+                pending.append({"id": f"report_failed-{rid}", "kind": "report_failed"})
+                s["pending_notices"] = pending
+            return True
+
+        try:
+            mutate(self.d.store, skey, fn, sleep=self.d.sleep)
+        except (Unavailable, Gone) as e:
+            log.warning(json.dumps({"event": "state_save_failed", "incident": inc, "error": mask.err(e)}))
+        return Result(SKIPPED, reason)
+
+    def _record_skip(self, skey: str, inc: str, rid: str, reason: str) -> None:
         def fn(s: dict[str, Any]) -> bool:
             if s.get("incident_id") != inc or s.get("report") is not None:
                 return False
@@ -141,9 +196,8 @@ class Proposer:
             mutate(self.d.store, skey, fn, sleep=self.d.sleep)
         except Gone:
             pass
-        return Result(SKIPPED, reason)
 
-    def _claim(self, skey: str, st: dict[str, Any], inc: str, rid: str) -> str:
+    def _claim(self, skey: str, st: dict[str, Any], inc: str, rid: str, status: str = "requested") -> str:
         """report 와(필요하면) 정식 스레드를 선점한다. 반환: 답글을 달 스레드 ts(빈 값이면 새 루트를 게시한다)."""
         root = ""
 
@@ -165,28 +219,28 @@ class Proposer:
                 root = ""
                 s["thread"] = {"owner": "approval", "status": "claimed", "channel": self.cfg.slack_channel,
                                "claimed_at": timeutil.iso(self.d.now()), "posted_at": None}
-            s["report"] = self._report(rid, "requested")
+            s["report"] = self._report(rid, status)
             return True
 
         mutate(self.d.store, skey, fn, sleep=self.d.sleep)
         return root
 
     def _post(self, skey: str, st: dict[str, Any], inc: str, rid: str, act: actions.Action, info: dict[str, Any],
-              warnings: list[str]) -> Result:
+              warnings: list[str], diag: dict[str, str]) -> Result:
         try:
             root = self._claim(skey, st, inc, rid)
         except Abort as e:
             return Result(SKIPPED, e.reason)
         except Gone:
             return Result(SKIPPED, "사건 상태가 없다(해소됨)")
-        text = message(st, inc, act, info, warnings, self.cfg.approval_window_seconds)
         try:
+            text = message(st, inc, act, info, warnings, self.cfg.approval_window_seconds, diag)
             ts = self.d.slack.post(self.cfg.slack_channel, root, text)
             thread_ts = root or ts
             posted = next((m for m in self.d.slack.thread(self.cfg.slack_channel, thread_ts) if str(m.get("ts")) == ts), None)
             if posted is None or posted.get("bot_id") != self.cfg.approval_bot_id:
                 raise SlackError("게시한 메시지를 확인하지 못했다(IO_APPROVAL_BOT_ID 확인)")
-            self._bind(skey, inc, rid, act, st, thread_ts, ts, str(posted.get("text") or ""))
+            self._bind(skey, inc, rid, act, st, thread_ts, ts, str(posted.get("text") or ""), diag, info)
         except (SlackError, Unavailable, Abort, Gone) as e:
             why = mask.cut(e.reason if isinstance(e, Abort) else mask.err(e), 200)
             self._fail(skey, inc, rid, why)
@@ -198,7 +252,8 @@ class Proposer:
             log.warning(json.dumps({"event": "index_write_failed", "incident": inc, "error": mask.err(e)}))  # L5 가 다시 만든다
         return Result(POSTED, "", act.action_id, warnings)
 
-    def _bind(self, skey: str, inc: str, rid: str, act: actions.Action, st: dict[str, Any], thread_ts: str, ts: str, text: str) -> None:
+    def _bind(self, skey: str, inc: str, rid: str, act: actions.Action, st: dict[str, Any], thread_ts: str, ts: str, text: str,
+              diag: dict[str, str], info: dict[str, Any]) -> None:
         now = timeutil.iso(self.d.now())
         sha = actions.sha256(text)
         occ = int(st.get("reopen_count") or 0)
@@ -219,6 +274,11 @@ class Proposer:
             ax["plan"] = {"action_id": act.action_id, "plan_id": actions.plan_id(act.action_id, ts, sha, occ), "message_ts": ts,
                           "message_sha256": sha, "thread_ts": thread_ts, "registered_at": now}
             ax["proposal"] = {"state": "posted", "at": now}
+            # 아래는 표시·감사용이다. 승인 검증은 plan 의 해시와 pending_action 만 쓴다
+            ax["diagnosis"] = diag
+            ax["before"] = {"pod": act.target["pod"], "uid": act.target["uid"],
+                            **{k: info.get(k) for k in ("deployment", "desired", "ready_others", "restarts", "reasons")}}
+            ax["messages"] = {**obj(ax, "messages"), "request": {"ts": ts, "text": text}}
             return True
 
         mutate(self.d.store, skey, fn, sleep=self.d.sleep)
@@ -244,20 +304,7 @@ class Proposer:
             log.warning(json.dumps({"event": "state_save_failed", "incident": inc, "error": mask.err(e)}))
 
 
-def message(st: dict[str, Any], inc: str, act: actions.Action, info: dict[str, Any], warnings: list[str], window: int) -> str:
-    key = obj(st, "key")
-    t = act.target
-    reasons = ", ".join(info.get("reasons") or []) or t["reason"]
-    lines = [
-        f"[복구 승인 요청] {inc} · {key.get('namespace')}/{key.get('workload')} · {key.get('fault_class')}",
-        "- 조치: Pod 1개 삭제(UID 조건부). 새 Pod 는 Deployment 가 만든다.",
-        f"- 대상: {t['pod']} (UID {t['uid'][:8]}…)",
-        f"- 지금 상태: Ready 아님 · 확인한 상태 {reasons} · 재시작 {info.get('restarts')}회",
-        f"- 영향: 같은 Deployment 의 다른 Ready Pod {info.get('ready_others')}개",
-        *(f"- 주의: {w}" for w in warnings),
-        "- 한계: 임시 완화다. 근본 원인이 해결됐다는 뜻이 아니다. 원인 설명은 DevOps Agent 조사 카드를 본다.",
-        f"- 조사: task {st.get('task_id')}",
-        f"- 승인: 승인자가 이 스레드에 아래 한 줄을 그대로 입력한다(입력 후 {window // 60}분 안에만 유효, 1회).",
-        actions.phrase(inc, act.action_id),
-    ]
-    return mask.text("\n".join(lines))
+def message(st: dict[str, Any], inc: str, act: actions.Action, info: dict[str, Any], warnings: list[str], window: int,
+            diag: dict[str, str] | None = None) -> str:
+    return report.approval_request(st, inc, diag or {"source": "none"}, delete_call(act.target["pod"], act.target["uid"]),
+                                   act.target, info, warnings, window, actions.phrase(inc, act.action_id))

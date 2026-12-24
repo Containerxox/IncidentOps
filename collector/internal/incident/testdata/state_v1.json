@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "incident_id": "INC-001",
+  "key": {
+    "environment": "dev",
+    "cluster": "pg-dev",
+    "namespace": "parking-guardian",
+    "workload": "inference-worker",
+    "fault_class": "oom"
+  },
+  "key_path": "dev/pg-dev/parking-guardian/inference-worker/oom",
+  "status": "open",
+  "alertname": "IO-oom",
+  "severity": "critical",
+  "labels": {
+    "alertname": "IO-oom",
+    "severity": "critical"
+  },
+  "opened_at": "2026-12-19T03:00:00.000Z",
+  "last_seen": "2026-12-19T03:00:00.000Z",
+  "resolved_at": null,
+  "reopen_count": 0,
+  "fingerprints": {
+    "fp1": {
+      "status": "firing",
+      "starts_at": "2026-12-19T02:59:00.000Z",
+      "ends_at": null
+    }
+  },
+  "prefix": "incidents/2026/12/INC-001/",
+  "steps": {
+    "evidence": "pending",
+    "investigation": "pending",
+    "summary": "pending"
+  },
+  "attempts": {},
+  "thread": null,
+  "investigation": null,
+  "task_id": null,
+  "match_method": null,
+  "notices": {},
+  "pending_notices": [],
+  "investigation_event": null,
+  "report": null,
+  "pending_action": null,
+  "last_action": null,
+  "recovery_check": null
+}

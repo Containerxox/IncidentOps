@@ -1,0 +1,383 @@
+{
+ "plans": {
+  "crash": {
+   "ArgoApps": [
+    "parking-guardian"
+   ],
+   "Deployments": [
+    "backend"
+   ],
+   "Instant": {
+    "available_replicas": "kube_deployment_status_replicas_available{namespace=\"parking-guardian\",deployment=~\"backend\"}",
+    "ready_replicas": "kube_deployment_status_replicas_ready{namespace=\"parking-guardian\",deployment=~\"backend\"}",
+    "restarts_15m": "sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace=\"parking-guardian\",pod=~\"(backend)-.*\"}[15m]))",
+    "spec_replicas": "kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=~\"backend\"}"
+   },
+   "Karpenter": false,
+   "Keda": false,
+   "LokiApps": [
+    "backend"
+   ],
+   "Node": false,
+   "NodeJournal": false,
+   "Notes": null,
+   "Range": {},
+   "Throughput": ""
+  },
+  "http-probe": {
+   "ArgoApps": [
+    "parking-guardian"
+   ],
+   "Deployments": [
+    "frontend"
+   ],
+   "Instant": {
+    "available_replicas": "kube_deployment_status_replicas_available{namespace=\"parking-guardian\",deployment=~\"frontend\"}",
+    "probe_duration": "probe_duration_seconds{job=\"incidentops-frontend\"}",
+    "probe_success": "probe_success{job=\"incidentops-frontend\"}",
+    "ready_replicas": "kube_deployment_status_replicas_ready{namespace=\"parking-guardian\",deployment=~\"frontend\"}",
+    "restarts_15m": "sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace=\"parking-guardian\",pod=~\"(frontend)-.*\"}[15m]))",
+    "spec_replicas": "kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=~\"frontend\"}"
+   },
+   "Karpenter": false,
+   "Keda": false,
+   "LokiApps": [
+    "frontend"
+   ],
+   "Node": false,
+   "NodeJournal": false,
+   "Notes": null,
+   "Range": {},
+   "Throughput": ""
+  },
+  "image-pull": {
+   "ArgoApps": [
+    "parking-guardian"
+   ],
+   "Deployments": [
+    "frontend"
+   ],
+   "Instant": {
+    "available_replicas": "kube_deployment_status_replicas_available{namespace=\"parking-guardian\",deployment=~\"frontend\"}",
+    "ready_replicas": "kube_deployment_status_replicas_ready{namespace=\"parking-guardian\",deployment=~\"frontend\"}",
+    "restarts_15m": "sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace=\"parking-guardian\",pod=~\"(frontend)-.*\"}[15m]))",
+    "spec_replicas": "kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=~\"frontend\"}"
+   },
+   "Karpenter": false,
+   "Keda": false,
+   "LokiApps": [
+    "frontend"
+   ],
+   "Node": false,
+   "NodeJournal": false,
+   "Notes": null,
+   "Range": {},
+   "Throughput": ""
+  },
+  "karpenter-limit": {
+   "ArgoApps": [
+    "karpenter-config"
+   ],
+   "Deployments": null,
+   "Instant": {
+    "nodepool_limit": "karpenter_nodepools_limit{nodepool=\"inference\"}",
+    "nodepool_usage": "karpenter_nodepools_usage{nodepool=\"inference\"}",
+    "pending_pods": "sum(kube_pod_status_phase{namespace=\"parking-guardian\",phase=\"Pending\"})",
+    "unschedulable_pods": "max(karpenter_scheduler_unschedulable_pods_count)"
+   },
+   "Karpenter": true,
+   "Keda": false,
+   "LokiApps": null,
+   "Node": false,
+   "NodeJournal": false,
+   "Notes": null,
+   "Range": {},
+   "Throughput": ""
+  },
+  "keda-error": {
+   "ArgoApps": [
+    "parking-guardian",
+    "keda"
+   ],
+   "Deployments": [
+    "inference-worker"
+   ],
+   "Instant": {
+    "available_replicas": "kube_deployment_status_replicas_available{namespace=\"parking-guardian\",deployment=~\"inference-worker\"}",
+    "hpa_current": "kube_horizontalpodautoscaler_status_current_replicas{namespace=\"parking-guardian\",horizontalpodautoscaler=\"keda-hpa-inference-worker\"}",
+    "hpa_max": "kube_horizontalpodautoscaler_spec_max_replicas{namespace=\"parking-guardian\",horizontalpodautoscaler=\"keda-hpa-inference-worker\"}",
+    "jobs_by_status": "max by (status) (pg_jobs)",
+    "object_errors_15m": "sum(increase(keda_scaled_object_errors_total{scaledObject=\"inference-worker\"}[15m]))",
+    "oldest_open_job_age_seconds": "max(pg_oldest_open_job_age_seconds)",
+    "oldest_pending_publish_age_seconds": "max(pg_oldest_pending_publish_age_seconds)",
+    "queue_depth_age_seconds": "time() - max(pg_queue_depth_last_success_timestamp_seconds)",
+    "queue_messages": "max by (queue, state) (pg_queue_messages)",
+    "queue_wait_p95": "histogram_quantile(0.95, sum by (le) (rate(pg_queue_wait_seconds_bucket[5m])))",
+    "ready_replicas": "kube_deployment_status_replicas_ready{namespace=\"parking-guardian\",deployment=~\"inference-worker\"}",
+    "restarts_15m": "sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace=\"parking-guardian\",pod=~\"(inference-worker)-.*\"}[15m]))",
+    "scaler_active": "keda_scaler_active{scaledObject=\"inference-worker\"}",
+    "scaler_errors_15m": "sum by (scaler) (increase(keda_scaler_detail_errors_total{scaledObject=\"inference-worker\"}[15m]))",
+    "scaler_latency_seconds": "keda_scaler_metrics_latency_seconds{scaledObject=\"inference-worker\"}",
+    "scaler_value": "keda_scaler_metrics_value{scaledObject=\"inference-worker\"}",
+    "spec_replicas": "kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=~\"inference-worker\"}",
+    "sqs_api_errors_15m": "sum by (operation) (increase(pg_sqs_api_errors_total[15m]))",
+    "worker_messages_rate": "sum by (outcome) (rate(pg_worker_messages_total[5m]))"
+   },
+   "Karpenter": false,
+   "Keda": true,
+   "LokiApps": [
+    "inference-worker"
+   ],
+   "Node": false,
+   "NodeJournal": false,
+   "Notes": null,
+   "Range": {},
+   "Throughput": ""
+  },
+  "keda-max": {
+   "ArgoApps": [
+    "parking-guardian",
+    "keda"
+   ],
+   "Deployments": [
+    "inference-worker"
+   ],
+   "Instant": {
+    "available_replicas": "kube_deployment_status_replicas_available{namespace=\"parking-guardian\",deployment=~\"inference-worker\"}",
+    "hpa_current": "kube_horizontalpodautoscaler_status_current_replicas{namespace=\"parking-guardian\",horizontalpodautoscaler=\"keda-hpa-inference-worker\"}",
+    "hpa_max": "kube_horizontalpodautoscaler_spec_max_replicas{namespace=\"parking-guardian\",horizontalpodautoscaler=\"keda-hpa-inference-worker\"}",
+    "jobs_by_status": "max by (status) (pg_jobs)",
+    "object_errors_15m": "sum(increase(keda_scaled_object_errors_total{scaledObject=\"inference-worker\"}[15m]))",
+    "oldest_open_job_age_seconds": "max(pg_oldest_open_job_age_seconds)",
+    "oldest_pending_publish_age_seconds": "max(pg_oldest_pending_publish_age_seconds)",
+    "queue_depth_age_seconds": "time() - max(pg_queue_depth_last_success_timestamp_seconds)",
+    "queue_messages": "max by (queue, state) (pg_queue_messages)",
+    "queue_wait_p95": "histogram_quantile(0.95, sum by (le) (rate(pg_queue_wait_seconds_bucket[5m])))",
+    "ready_replicas": "kube_deployment_status_replicas_ready{namespace=\"parking-guardian\",deployment=~\"inference-worker\"}",
+    "restarts_15m": "sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace=\"parking-guardian\",pod=~\"(inference-worker)-.*\"}[15m]))",
+    "scaler_active": "keda_scaler_active{scaledObject=\"inference-worker\"}",
+    "scaler_errors_15m": "sum by (scaler) (increase(keda_scaler_detail_errors_total{scaledObject=\"inference-worker\"}[15m]))",
+    "scaler_latency_seconds": "keda_scaler_metrics_latency_seconds{scaledObject=\"inference-worker\"}",
+    "scaler_value": "keda_scaler_metrics_value{scaledObject=\"inference-worker\"}",
+    "spec_replicas": "kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=~\"inference-worker\"}",
+    "sqs_api_errors_15m": "sum by (operation) (increase(pg_sqs_api_errors_total[15m]))",
+    "worker_messages_rate": "sum by (outcome) (rate(pg_worker_messages_total[5m]))"
+   },
+   "Karpenter": false,
+   "Keda": true,
+   "LokiApps": [
+    "inference-worker"
+   ],
+   "Node": false,
+   "NodeJournal": false,
+   "Notes": null,
+   "Range": {},
+   "Throughput": ""
+  },
+  "node-not-ready": {
+   "ArgoApps": [
+    "karpenter-config"
+   ],
+   "Deployments": null,
+   "Instant": {
+    "node_conditions": "kube_node_status_condition{node=\"node-a\",status=\"true\"} == 1",
+    "node_memory_available_bytes": "node_memory_MemAvailable_bytes * on (instance) group_left (nodename) node_uname_info{nodename=\"node-a\"}",
+    "node_memory_total_bytes": "node_memory_MemTotal_bytes * on (instance) group_left (nodename) node_uname_info{nodename=\"node-a\"}",
+    "node_oom_kills_30m": "increase(node_vmstat_oom_kill[30m]) * on (instance) group_left (nodename) node_uname_info{nodename=\"node-a\"}",
+    "node_root_fs_avail_bytes": "node_filesystem_avail_bytes{mountpoint=\"/\",fstype!~\"tmpfs|overlay\"} * on (instance) group_left (nodename) node_uname_info{nodename=\"node-a\"}",
+    "node_root_fs_size_bytes": "node_filesystem_size_bytes{mountpoint=\"/\",fstype!~\"tmpfs|overlay\"} * on (instance) group_left (nodename) node_uname_info{nodename=\"node-a\"}",
+    "pods_on_node_not_ready": "sum(kube_pod_info{node=\"node-a\"} * on (namespace, pod) group_left () (kube_pod_status_ready{condition=\"false\"} == 1))"
+   },
+   "Karpenter": false,
+   "Keda": false,
+   "LokiApps": null,
+   "Node": true,
+   "NodeJournal": false,
+   "Notes": [
+    "노드 journal(kubelet·containerd·kernel) 로그는 Config I8(단계 10) 적용 전이라 수집하지 않는다. 노드 메모리·디스크·OOM 횟수는 node-exporter 메트릭으로 대신 본다"
+   ],
+   "Range": {},
+   "Throughput": ""
+  },
+  "node-pressure": {
+   "ArgoApps": [
+    "karpenter-config"
+   ],
+   "Deployments": null,
+   "Instant": {
+    "node_conditions": "kube_node_status_condition{node=\"node-a\",status=\"true\"} == 1",
+    "node_memory_available_bytes": "node_memory_MemAvailable_bytes * on (instance) group_left (nodename) node_uname_info{nodename=\"node-a\"}",
+    "node_memory_total_bytes": "node_memory_MemTotal_bytes * on (instance) group_left (nodename) node_uname_info{nodename=\"node-a\"}",
+    "node_oom_kills_30m": "increase(node_vmstat_oom_kill[30m]) * on (instance) group_left (nodename) node_uname_info{nodename=\"node-a\"}",
+    "node_root_fs_avail_bytes": "node_filesystem_avail_bytes{mountpoint=\"/\",fstype!~\"tmpfs|overlay\"} * on (instance) group_left (nodename) node_uname_info{nodename=\"node-a\"}",
+    "node_root_fs_size_bytes": "node_filesystem_size_bytes{mountpoint=\"/\",fstype!~\"tmpfs|overlay\"} * on (instance) group_left (nodename) node_uname_info{nodename=\"node-a\"}",
+    "pods_on_node_not_ready": "sum(kube_pod_info{node=\"node-a\"} * on (namespace, pod) group_left () (kube_pod_status_ready{condition=\"false\"} == 1))"
+   },
+   "Karpenter": false,
+   "Keda": false,
+   "LokiApps": null,
+   "Node": true,
+   "NodeJournal": false,
+   "Notes": [
+    "노드 journal(kubelet·containerd·kernel) 로그는 Config I8(단계 10) 적용 전이라 수집하지 않는다. 노드 메모리·디스크·OOM 횟수는 node-exporter 메트릭으로 대신 본다"
+   ],
+   "Range": {},
+   "Throughput": ""
+  },
+  "not-ready": {
+   "ArgoApps": [
+    "parking-guardian"
+   ],
+   "Deployments": [
+    "relay"
+   ],
+   "Instant": {
+    "available_replicas": "kube_deployment_status_replicas_available{namespace=\"parking-guardian\",deployment=~\"relay\"}",
+    "ready_replicas": "kube_deployment_status_replicas_ready{namespace=\"parking-guardian\",deployment=~\"relay\"}",
+    "restarts_15m": "sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace=\"parking-guardian\",pod=~\"(relay)-.*\"}[15m]))",
+    "spec_replicas": "kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=~\"relay\"}"
+   },
+   "Karpenter": false,
+   "Keda": false,
+   "LokiApps": [
+    "relay"
+   ],
+   "Node": false,
+   "NodeJournal": false,
+   "Notes": null,
+   "Range": {},
+   "Throughput": ""
+  },
+  "oom": {
+   "ArgoApps": [
+    "parking-guardian"
+   ],
+   "Deployments": [
+    "inference-worker"
+   ],
+   "Instant": {
+    "available_replicas": "kube_deployment_status_replicas_available{namespace=\"parking-guardian\",deployment=~\"inference-worker\"}",
+    "memory_limit": "max by (pod, container) (kube_pod_container_resource_limits{namespace=\"parking-guardian\",pod=~\"(inference-worker)-.*\",resource=\"memory\"})",
+    "memory_working_set": "max by (pod, container) (container_memory_working_set_bytes{namespace=\"parking-guardian\",pod=~\"(inference-worker)-.*\",container!=\"\"})",
+    "ready_replicas": "kube_deployment_status_replicas_ready{namespace=\"parking-guardian\",deployment=~\"inference-worker\"}",
+    "restarts_15m": "sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace=\"parking-guardian\",pod=~\"(inference-worker)-.*\"}[15m]))",
+    "spec_replicas": "kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=~\"inference-worker\"}",
+    "worker_messages_rate": "sum by (outcome) (rate(pg_worker_messages_total{namespace=\"parking-guardian\",pod=~\"(inference-worker)-.*\"}[5m]))"
+   },
+   "Karpenter": false,
+   "Keda": false,
+   "LokiApps": [
+    "inference-worker"
+   ],
+   "Node": false,
+   "NodeJournal": false,
+   "Notes": null,
+   "Range": {
+    "memory_limit": "max by (pod, container) (kube_pod_container_resource_limits{namespace=\"parking-guardian\",pod=~\"(inference-worker)-.*\",resource=\"memory\"})",
+    "memory_working_set": "max by (pod, container) (container_memory_working_set_bytes{namespace=\"parking-guardian\",pod=~\"(inference-worker)-.*\",container!=\"\"})",
+    "worker_messages_rate": "sum by (outcome) (rate(pg_worker_messages_total{namespace=\"parking-guardian\",pod=~\"(inference-worker)-.*\"}[5m]))"
+   },
+   "Throughput": "worker_messages_rate"
+  },
+  "rollout-stalled": {
+   "ArgoApps": [
+    "parking-guardian"
+   ],
+   "Deployments": [
+    "backend"
+   ],
+   "Instant": {
+    "available_replicas": "kube_deployment_status_replicas_available{namespace=\"parking-guardian\",deployment=~\"backend\"}",
+    "generation_lag": "kube_deployment_metadata_generation{namespace=\"parking-guardian\",deployment=~\"backend\"} - kube_deployment_status_observed_generation{namespace=\"parking-guardian\",deployment=~\"backend\"}",
+    "ready_replicas": "kube_deployment_status_replicas_ready{namespace=\"parking-guardian\",deployment=~\"backend\"}",
+    "restarts_15m": "sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace=\"parking-guardian\",pod=~\"(backend)-.*\"}[15m]))",
+    "spec_replicas": "kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=~\"backend\"}",
+    "unavailable_replicas": "kube_deployment_status_replicas_unavailable{namespace=\"parking-guardian\",deployment=~\"backend\"}",
+    "updated_replicas": "kube_deployment_status_replicas_updated{namespace=\"parking-guardian\",deployment=~\"backend\"}"
+   },
+   "Karpenter": false,
+   "Keda": false,
+   "LokiApps": [
+    "backend"
+   ],
+   "Node": false,
+   "NodeJournal": false,
+   "Notes": null,
+   "Range": {},
+   "Throughput": ""
+  },
+  "signal/backend": {
+   "ArgoApps": [
+    "parking-guardian"
+   ],
+   "Deployments": [
+    "backend"
+   ],
+   "Instant": {
+    "available_replicas": "kube_deployment_status_replicas_available{namespace=\"parking-guardian\",deployment=~\"backend\"}",
+    "overall_5xx_5m": "sum(increase(http_request_duration_seconds_count{namespace=\"parking-guardian\",route!~\".*/(healthz|readyz)\",status=~\"5..\"}[5m]))",
+    "overall_5xx_ratio": "sum(rate(http_request_duration_seconds_count{namespace=\"parking-guardian\",route!~\".*/(healthz|readyz)\",status=~\"5..\"}[5m])) / (sum(rate(http_request_duration_seconds_count{namespace=\"parking-guardian\",route!~\".*/(healthz|readyz)\"}[5m])) > 0)",
+    "overall_request_rate": "sum(rate(http_request_duration_seconds_count{namespace=\"parking-guardian\",route!~\".*/(healthz|readyz)\"}[5m]))",
+    "overall_requests_5m": "sum(increase(http_request_duration_seconds_count{namespace=\"parking-guardian\",route!~\".*/(healthz|readyz)\"}[5m]))",
+    "ready_replicas": "kube_deployment_status_replicas_ready{namespace=\"parking-guardian\",deployment=~\"backend\"}",
+    "restarts_15m": "sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace=\"parking-guardian\",pod=~\"(backend)-.*\"}[15m]))",
+    "route_5xx_5m": "sum by (route) (increase(http_request_duration_seconds_count{namespace=\"parking-guardian\",route!~\".*/(healthz|readyz)\",status=~\"5..\"}[5m]))",
+    "route_5xx_rate": "sum by (route) (rate(http_request_duration_seconds_count{namespace=\"parking-guardian\",route!~\".*/(healthz|readyz)\",status=~\"5..\"}[5m]))",
+    "route_5xx_ratio": "(sum by (route) (rate(http_request_duration_seconds_count{namespace=\"parking-guardian\",route!~\".*/(healthz|readyz)\",status=~\"5..\"}[5m])) or (sum by (route) (rate(http_request_duration_seconds_count{namespace=\"parking-guardian\",route!~\".*/(healthz|readyz)\"}[5m])) * 0)) / (sum by (route) (rate(http_request_duration_seconds_count{namespace=\"parking-guardian\",route!~\".*/(healthz|readyz)\"}[5m])) > 0)",
+    "route_request_rate": "sum by (route) (rate(http_request_duration_seconds_count{namespace=\"parking-guardian\",route!~\".*/(healthz|readyz)\"}[5m]))",
+    "route_requests_5m": "sum by (route) (increase(http_request_duration_seconds_count{namespace=\"parking-guardian\",route!~\".*/(healthz|readyz)\"}[5m]))",
+    "spec_replicas": "kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=~\"backend\"}"
+   },
+   "Karpenter": false,
+   "Keda": false,
+   "LokiApps": [
+    "backend"
+   ],
+   "Node": false,
+   "NodeJournal": false,
+   "Notes": null,
+   "Range": {},
+   "Throughput": ""
+  },
+  "signal/pipeline": {
+   "ArgoApps": [
+    "parking-guardian"
+   ],
+   "Deployments": [
+    "inference-worker",
+    "relay"
+   ],
+   "Instant": {
+    "available_replicas": "kube_deployment_status_replicas_available{namespace=\"parking-guardian\",deployment=~\"inference-worker|relay\"}",
+    "e2e_count_5m": "sum(increase(pg_job_e2e_seconds_count[5m]))",
+    "e2e_p95": "histogram_quantile(0.95, sum by (le) (rate(pg_job_e2e_seconds_bucket[5m])))",
+    "inference_stage_p95": "histogram_quantile(0.95, sum by (le, stage) (rate(pg_inference_stage_seconds_bucket[5m])))",
+    "jobs_by_status": "max by (status) (pg_jobs)",
+    "oldest_open_job_age_seconds": "max(pg_oldest_open_job_age_seconds)",
+    "oldest_pending_publish_age_seconds": "max(pg_oldest_pending_publish_age_seconds)",
+    "queue_messages": "max by (queue, state) (pg_queue_messages)",
+    "queue_wait_p95": "histogram_quantile(0.95, sum by (le) (rate(pg_queue_wait_seconds_bucket[5m])))",
+    "ready_replicas": "kube_deployment_status_replicas_ready{namespace=\"parking-guardian\",deployment=~\"inference-worker|relay\"}",
+    "relay_publish_delay_p95": "histogram_quantile(0.95, sum by (le) (rate(pg_relay_publish_delay_seconds_bucket[5m])))",
+    "restarts_15m": "sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace=\"parking-guardian\",pod=~\"(inference-worker|relay)-.*\"}[15m]))",
+    "spec_replicas": "kube_deployment_spec_replicas{namespace=\"parking-guardian\",deployment=~\"inference-worker|relay\"}",
+    "worker_messages_rate": "sum by (outcome) (rate(pg_worker_messages_total[5m]))",
+    "worker_process_p95": "histogram_quantile(0.95, sum by (le, outcome) (rate(pg_worker_process_seconds_bucket[5m])))"
+   },
+   "Karpenter": false,
+   "Keda": false,
+   "LokiApps": [
+    "inference-worker",
+    "relay"
+   ],
+   "Node": false,
+   "NodeJournal": false,
+   "Notes": [
+    "workload=pipeline 은 E2E 처리 경로(논리 대상)다. 실제 수집 대상은 inference-worker 와 relay 이고, backend 는 기본 대상에서 제외한다(접수 실패는 5xx 사건, 게시 실패는 relay 지표로 보인다)"
+   ],
+   "Range": {},
+   "Throughput": ""
+  }
+ },
+ "source_sha256": "430c405399575907647f3d12a47ab4d51d3e6ca98d7f59bfcfce22e59857e8be"
+}

@@ -203,7 +203,8 @@ class Processor:
             self._notice(m.key, m, ev, N_SUMMARY, f"조사 요약 저장 실패({type(e).__name__}). 복구 승인 요청을 만들지 않았다.")
             return {**base, "result": "summary_unavailable"}
 
-        res = self.d.proposer.run(m.key, m.incident_id, request_id(m.incident_id, ev.task_id), summary)
+        records = journal.fetch_report_records(self.d.journal, ev.agent_space_id, ev.execution_id)
+        res = self.d.proposer.run(m.key, m.incident_id, request_id(m.incident_id, ev.task_id), summary, records=records)
         emit(logging.INFO, "승인 요청 판단", incident_id=m.incident_id, outcome=res.outcome, reason=res.reason,
              action=res.action_id[:12])
         return {**base, "result": "approval_" + res.outcome}

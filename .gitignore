@@ -38,19 +38,11 @@ collector/collector.exe
 *.out
 coverage.*
 
-# Evidence Collector: GitHub 에는 실행·빌드·배포에 필요한 소스(.go)·go.mod·go.sum·이후 Dockerfile 만 올린다.
-# 아래 테스트 코드·테스트 데이터·문서는 삭제하지 않고 같은 위치에서 로컬로만 관리한다(L4·L5 가 golden 상태 JSON 을 계속 쓴다).
-collector/**/*_test.go
-# 예외: evidence 패키지의 회귀 시험은 추적한다(복구 확인 결함 재발 방지). testkit 에 의존하지 않는다
-!collector/internal/evidence/*_test.go
-collector/**/testdata/
-collector/internal/testkit/
-collector/internal/leaktest/
-# 메모리 저장소는 테스트(testkit)에서만 쓴다. 실행 파일은 S3 구현만 쓴다.
-collector/internal/store/memory.go
+# 2026-12-24: 시험 코드·시험 데이터·검사 스크립트는 Git 으로 관리한다(받은 저장소만으로 재현·검증).
+# 시험에는 실제 계정·토큰·Slack 식별자·장애 데이터를 넣지 않고 합성 값만 쓴다.
 collector/**/*.md
-# 이미지 시험(가짜 서버, 실행 스크립트, 결과)도 로컬 전용(L9)
-collector/tests/
+# 이미지 시험의 실행 결과는 올리지 않는다
+collector/tests/image/results/
 
 # Lambda 패키징 결과
 *.zip
@@ -64,36 +56,25 @@ Thumbs.db
 .vscode/
 .idea/
 
-# 이벤트 처리 Lambda(L4): GitHub 에는 실행·배포에 필요한 handler.py·ioevent/*.py·requirements.txt 만 올린다.
-# 테스트·음성 대조 스크립트·README 는 삭제하지 않고 같은 위치에서 로컬로만 관리한다.
-lambdas/event_handler/tests/
-lambdas/event_handler/**/*.md
+# Lambda 시험이 만드는 파일과 README 는 올리지 않는다
+lambdas/*/tests/.out/
+lambdas/**/*.md
 
-# 승인 실행 Lambda(L5): GitHub 에는 실행·배포에 필요한 handler.py·approver/*.py·requirements.txt 만 올린다.
-# 테스트·음성 대조 스크립트·README 는 삭제하지 않고 같은 위치에서 로컬로만 관리한다.
-lambdas/approval_executor/tests/
-lambdas/approval_executor/**/*.md
-
-# L6 Terraform: 시험(mock 시험, 권한 대조, 음성 대조)과 README 는 로컬 전용. 코드·예시·lock 파일만 추적한다
-terraform/**/tests/
+# Terraform 시험의 배포 묶음 자리표시 파일(내용 없는 더미)만 예외로 올린다
 terraform/**/*.md
+!terraform/envs/dev/tests/fixtures/*.zip
 # Lambda 배포 묶음 결과물(lambdas/build.sh). dist/ 규칙과 같은 대상, 명시
 lambdas/dist/
 
-# 2026-12-20(L6 마무리): 문서와 시험은 모두 로컬 전용. 이미 추적 중인 파일은 로컬 파일을 지우지 않고
-# `git rm --cached` 로 추적만 해제한다(README 6개, k8s/rules/tests/)
+# 문서는 로컬 전용. 실행·검사에 쓰는 Agent 지침과 Skills 는 예외다
 *.md
-k8s/rules/tests/
+!agent/instructions.md
+!agent/skills/*/SKILL.md
+k8s/rules/tests/build/
 
-# L7 Ops Agent 지침·Skills: 빌드 스크립트와 시험도 로컬 전용(*.md, *.zip, dist/ 는 위 규칙으로 이미 제외)
-agent/build.py
-agent/tests/
 
 # L8 Kiro(Kiro CLI): 실행에 필요한 코드·설정·AI 지침·복구 Runbook 만 추적한다. 시험·기록 대조 도구·README 는 로컬 전용
 kiro/tests/
 !kiro/prompts/remediator.md
 !kiro/runbooks/
 !kiro/runbooks/*.md
-
-# 승인 수신기: 실행에 필요한 코드·Dockerfile 만 추적한다(시험은 로컬 전용)
-listener/tests/

@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from . import actions, audit, config, http, mask, rules, slack, timeutil
+from . import actions, audit, config, http, mask, report, rules, slack, timeutil
 from .audit import Trace
 from .kube import KubeError, delete_call
 from .live import index_body, index_key, verify_pod
@@ -48,6 +48,7 @@ class Reject(Exception):
         self.code = code  # 감사 기록의 사유 종류: approval_rejected | plan_changed | state_changed | target_changed | check_unavailable
         self.post_to = post_to  # 거부 사유를 게시할 스레드 ts(None 이면 게시하지 않는다)
         self.retry = retry
+        self.incident_id = ""  # 거부 답글 제목에 쓴다
 
 
 @dataclass
@@ -111,7 +112,7 @@ class Service:
         except Reject as e:
             self._log("rejected", op=op, reason=e.reason)
             if e.post_to:
-                self._reply(channel, e.post_to, "[승인 실행 거부] " + e.reason)
+                self._reply(channel, e.post_to, report.reject_reply(e.incident_id, e.reason))
             return {"result": "retry" if e.retry else "rejected", "reason": e.reason}
         except (Unavailable, SlackError, KubeError, Gone) as e:
             # 실행 전 단계의 조회 실패(실행 중 실패는 execute 안에서 따로 기록한다). 아무것도 실행하지 않았다.
@@ -129,6 +130,7 @@ class Service:
         try:
             return self._execute(channel, thread_ts, att)
         except Reject as e:
+            e.incident_id = att.incident_id
             if not e.retry:
                 self._not_executed(att, e.code, e.reason)
             raise
@@ -241,7 +243,8 @@ class Service:
                          "\n- ".join(pre[:8]), post_to=thread_ts, code=str(pre_info.get("code") or "target_changed"))
         # 실행 기록은 변경 요청보다 먼저 만든다. api_calls 가 null 이면 "요청했는지 확인할 수 없다"는 뜻이다(중단된 실행).
         att.stage = "record"
-        base_rec = {**base_rec, **self._audit_fields(st, plan, act, str(approval["ts"]))}
+        base_rec = {**base_rec, **self._audit_fields(st, plan, act, str(approval["ts"])),
+                    "approvals_seen": [str(m.get("ts")) for m in fresh][:10]}
         try:
             etag = self.d.store.put(action_key(inc, aid), _json({**base_rec, "status": "executing"}), if_none_match=True)
         except Precondition:
@@ -263,7 +266,22 @@ class Service:
         rec_full = {**base_rec, "started_at": started_at, "status": outcome.status, "detail": outcome.detail, "finished_at": timeutil.iso(self.d.now()),
                     "result_code": outcome.code, "api_calls": trace.calls,
                     "pod_uid": outcome.pod_uid, "warnings": outcome.warnings}
+        rec_full.update(self._audit_after(rec_full))  # 요청을 보낸 뒤의 확인·기록. 실패해도 실행 결과는 그대로다
         return self._finish(channel, thread_ts, skey, inc, rec_full, etag)
+
+    def _audit_after(self, rec: dict[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        try:
+            out["match"] = report.verify_match(rec)
+        except Exception as e:  # noqa: BLE001
+            self._log("audit_match_failed", error=mask.err(e))
+        try:
+            who = report.principal(self.d.kube.whoami())
+            if who:
+                out["executor_identity"] = {"principal": who, "source": "SelfSubjectReview"}
+        except Exception as e:  # noqa: BLE001 - 주체 조회 실패가 이미 끝난 조치를 바꾸지 않는다
+            self._log("audit_identity_failed", error=mask.err(e))
+        return out
 
     def _target_problem(self, st: dict[str, Any], inc: str, act: actions.Action) -> str:
         """상태에 적힌 대상이 허용 범위이고 식별자와 맞는가(상태가 잘못 기록돼도 범위 밖을 지우지 않는다)."""
@@ -280,8 +298,11 @@ class Service:
 
     def _audit_fields(self, st: dict[str, Any], plan: dict[str, Any], act: actions.Action, approval_ts: str) -> dict[str, Any]:
         """실행 기록에 더하는 연결 정보: 조사, 승인 요청, Lambda 실행, 보내려는 요청(아직 보내지 않았다)."""
+        ax = obj(st, "approval_executor")
         return {
             "record_version": audit.RECORD_VERSION,
+            "diagnosis": obj(ax, "diagnosis"), "before": obj(ax, "before"),
+            "request_message": obj(obj(ax, "messages"), "request"),
             "trace": {"task_id": st.get("task_id"), "match_method": st.get("match_method"), "evidence_prefix": st.get("prefix"),
                       "request_id": obj(st, "report").get("request_id")},
             "approved": {"message_ts": plan.get("message_ts"), "message_sha256": plan.get("message_sha256"),
@@ -450,23 +471,42 @@ class Service:
         state_ok = self._apply_last(skey, inc, rec)
         self._log("finished", incident=inc, action=aid[:12], status=rec["status"], code=rec.get("result_code"), record=saved, state=state_ok,
                   calls=audit.summary(rec.get("api_calls")))
-        head = {"executed": "[조치 실행 성공]", "failed": "[복구 실행 실패]", "external": "[복구 대상 외부 변경]",
-                "uncertain": "[복구 실행 결과 확인 필요]"}[rec["status"]]
-        lines = [f"{head} {inc} · Pod 삭제 · 조치 {aid[:12]}",
-                 f"- 결과: {mask.cut(rec['detail'], 300)}",
-                 f"- 승인: <@{rec['approval']['user']}> ({slack.link(channel, rec['approval']['ts'])})"]
-        lines += [f"- 주의: {w}" for w in rec.get("warnings") or []]
-        if rec["status"] == "executed":
-            lines.append("- 요청한 조치가 실행됐다는 뜻이다. 장애가 복구됐는지는 아직 확인 전이며, Collector 가 확인한 뒤 이 스레드에 알린다.")
-        if rec["status"] == "uncertain":
-            lines.append("- 자동으로 다시 실행하지 않는다. 실제 상태를 확인한 뒤 필요하면 새 조치안으로 다시 승인받는다.")
-        if rec["status"] == "external":
-            lines.append("- Lambda 가 실행한 복구가 아니다. 대상이 외부에서 바뀌었으므로 실제 상태를 사람이 확인한다.")
-        if not saved or not state_ok:
-            lines.append("- 기록 저장 일부 실패: 같은 스레드에서 다시 요청하면 실행하지 않고 기록만 맞춘다.")
-        self._reply(channel, thread_ts, "\n".join(lines))
+        self._report_result(channel, thread_ts, skey, inc, rec, saved and state_ok)
         return {"result": rec["status"], "incident_id": inc, "action_id": aid, "detail": mask.cut(rec["detail"], 200),
                 "recorded": saved and state_ok}
+
+    def _report_result(self, channel: str, thread_ts: str, skey: str, inc: str, rec: dict[str, Any], recorded: bool) -> None:
+        """결과 보고서를 게시하고 게시한 글을 실행 기록에 덧붙인다. 여기의 실패는 실행 결과를 바꾸지 않는다."""
+        notes = []
+        if rec["status"] == "executed":
+            notes.append("삭제 요청이 처리됐다는 뜻이며, 장애가 복구됐는지는 아직 확인 전입니다. Collector가 확인한 뒤 이 스레드에 알려 드립니다.")
+        if rec["status"] == "uncertain":
+            notes.append("자동으로 다시 실행하지 않습니다. 실제 상태를 확인한 뒤 필요하면 새 조치안으로 다시 승인해 주세요.")
+        if rec["status"] == "external":
+            notes.append("IncidentOps가 실행한 복구가 아닙니다. 대상이 외부에서 바뀌었으므로 실제 상태를 확인해 주세요.")
+        if not recorded:
+            notes.append("기록 저장에 일부 실패했습니다. 같은 스레드에서 다시 요청하면 실행하지 않고 기록만 맞춥니다.")
+        try:
+            got = self.d.store.get(skey)
+            st = decode(got[0]) if got else {}
+            diag = rec.get("diagnosis") or obj(obj(st, "approval_executor"), "diagnosis")
+            text = report.result(st, inc, rec, diag, slack.link(channel, rec["approval"]["ts"]), notes)
+        except Exception as e:  # noqa: BLE001 - 보고서를 못 만들어도 결과는 알린다
+            self._log("report_render_failed", error=mask.err(e))
+            text = "\n".join([f"[복구 실행 결과] {inc} · 결과 {rec['status']} · 조치 {str(rec.get('action_id'))[:12]}",
+                              *[f"- {n}" for n in notes]])
+        ts = self._reply(channel, thread_ts, text)
+        try:
+            key = action_key(inc, rec["action_id"])
+            got = self.d.store.get(key)
+            if got is None:
+                return
+            saved = json.loads(got[0].decode("utf-8"))
+            saved["result_message"] = {"posted": ts is not None, "ts": ts or "",
+                                       "text": re.sub(r"https?://[^\s)|>]+", "(링크 생략)", text), "at": timeutil.iso(self.d.now())}
+            self.d.store.put(key, _json(saved), if_match=got[1])
+        except Exception as e:  # noqa: BLE001
+            self._log("result_message_record_failed", action=str(rec.get("action_id"))[:12], error=mask.err(e))
 
     def _apply_last(self, skey: str, inc: str, rec: dict[str, Any]) -> bool:
         aid = rec["action_id"]
@@ -493,6 +533,7 @@ class Service:
                 changed = True
             # 실행 기록 저장이 실패해도 나중에 복구할 수 있도록 감사 정보를 L5 전용 영역에 함께 남긴다(Go 가 그대로 보존한다)
             last = {"action_id": aid, "plan_id": rec["plan_id"], "status": rec["status"], "approval_ts": rec["approval"]["ts"],
+                    "approval_user": rec["approval"].get("user"),
                     **{k: rec[k] for k in ("result_code", "finished_at", "started_at", "api_calls") if k in rec}}
             if ax.get("last") != last:
                 ax["last"] = last
@@ -536,8 +577,7 @@ class Service:
                         "warnings": out.warnings, "repaired": True})
             return self._finish(channel, thread_ts, skey, inc, rec, got[1])
         ok = self._apply_last(skey, inc, rec)
-        self._reply(channel, thread_ts, f"[이미 처리한 조치] {inc} · 조치 {aid[:12]} 는 이미 처리됐다(결과: {rec.get('status')}). "
-                    "다시 실행하지 않는다." + ("" if ok else " 상태 기록 갱신 실패"))
+        self._reply(channel, thread_ts, report.previous_notice(inc, {**rec, "action_id": aid}, ok))
         return {"result": "previous", "incident_id": inc, "action_id": aid, "status": rec.get("status")}
 
     def _recorded_result(self, skey: str, aid: str) -> dict[str, Any] | None:
@@ -553,11 +593,12 @@ class Service:
         return {**{k: last.get(k) for k in ("status", "result_code", "finished_at", "started_at", "api_calls")}, **({k: la.get(k) for k in ("pod_uid",)} if la.get("action_id") == aid else {})}
 
     # ================= 공통 =================
-    def _reply(self, channel: str, thread_ts: str, text: str) -> None:
+    def _reply(self, channel: str, thread_ts: str, text: str) -> str | None:
         try:
-            self.d.slack.post(channel, thread_ts, text)
+            return self.d.slack.post(channel, thread_ts, text)
         except SlackError as e:
             self._log("slack_post_failed", error=mask.err(e))
+            return None
 
     def _log(self, event: str, calls: list[dict[str, Any]] | None = None, **kw: Any) -> None:
         # request_id·api_calls 는 형식을 확인한 식별자뿐이라 마스킹하지 않는다(UUID 의 숫자 12자리가 계정 ID 로 가려지면 대조할 수 없다)

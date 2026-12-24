@@ -1,0 +1,99 @@
+{
+  "schema": 1,
+  "incident_id": "INC-001",
+  "key": {
+    "environment": "dev",
+    "cluster": "pg-dev",
+    "namespace": "parking-guardian",
+    "workload": "inference-worker",
+    "fault_class": "oom"
+  },
+  "key_path": "dev/pg-dev/parking-guardian/inference-worker/oom",
+  "status": "open",
+  "alertname": "IO-oom",
+  "severity": "critical",
+  "labels": {
+    "alertname": "IO-oom",
+    "severity": "critical"
+  },
+  "opened_at": "2026-12-19T03:00:00.000Z",
+  "last_seen": "2026-12-19T03:00:00.000Z",
+  "resolved_at": null,
+  "reopen_count": 0,
+  "fingerprints": {
+    "fp1": {
+      "status": "firing",
+      "starts_at": "2026-12-19T02:59:00.000Z",
+      "ends_at": null
+    }
+  },
+  "prefix": "incidents/2026/12/INC-001/",
+  "steps": {
+    "evidence": "pending",
+    "investigation": "pending",
+    "summary": "pending"
+  },
+  "attempts": {},
+  "thread": {
+    "owner": "approval",
+    "status": "posted",
+    "channel": "C0INCIDENT",
+    "ts": "1800000000.000100",
+    "claimed_at": "2026-12-19T03:20:00.000Z",
+    "posted_at": "2026-12-19T03:20:00.000Z"
+  },
+  "investigation": null,
+  "task_id": "task-1",
+  "match_method": "body",
+  "notices": {},
+  "pending_notices": [
+    {
+      "id": "approval_request_failed",
+      "kind": "approval_request_failed",
+      "detail": "Slack 게시 실패"
+    }
+  ],
+  "investigation_event": {
+    "status": "completed",
+    "task_id": "task-1",
+    "at": "2026-12-19T03:20:00.000Z"
+  },
+  "report": {
+    "status": "bound",
+    "request_id": "req-1",
+    "requested_at": "2026-12-19T03:20:00.000Z",
+    "occurrence": 0,
+    "message_ts": "1800000000.000100",
+    "bound_at": "2026-12-19T03:20:00.000Z"
+  },
+  "pending_action": {
+    "action_id": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2",
+    "kind": "pr_merge",
+    "message_ts": "1800000000.000100",
+    "registered_at": "2026-12-19T03:20:00.000Z",
+    "occurrence": 0,
+    "target": {
+      "argo_app": "parking-guardian",
+      "diff_hash": "9f8e7d",
+      "head_sha": "1a2b3c4d5e6f",
+      "pr": "12"
+    }
+  },
+  "last_action": {
+    "action_id": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2",
+    "kind": "pr_merge",
+    "status": "executed",
+    "executed_at": "2026-12-19T03:20:00.000Z",
+    "occurrence": 0,
+    "merge_sha": "abcdef123456",
+    "argo_app": "parking-guardian",
+    "pod_uid": "0f1e2d3c-pod-uid"
+  },
+  "recovery_check": {
+    "action_id": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2",
+    "status": "applied",
+    "applied_at": "2026-12-19T03:20:00.000Z",
+    "checked_at": null,
+    "detail": "Argo 동기화와 롤링 업데이트 완료 기준"
+  }
+}

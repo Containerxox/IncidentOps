@@ -48,37 +48,6 @@ type Evidence interface {
 	Collect(ctx context.Context, st *incident.State) evidence.Bundle
 }
 
-// NoticeText 는 Slack 사건 스레드에 쓰는 알림 문구다(무엇이 실패했고 사람이 무엇을 해야 하는가).
-// 다른 구성 요소(L4·L5)가 pending_notices 에 추가하는 종류도 여기에 문구를 둔다. 모르는 종류는 종류 이름 그대로 예외로 보고한다.
-var NoticeText = map[string]string{
-	"reopened":                "재발: 해소된 지 쿨다운 시간 안에 같은 장애가 다시 발생했다. 같은 사건으로 다시 열고, 조사는 새로 시작하지 않는다.",
-	"resolved":                "해소: 관련 알림이 모두 resolved 상태가 됐다.",
-	"investigation_ambiguous": "조사 시작 여부 확인 필요: 웹훅 요청 결과를 확정할 수 없다(응답 없음 또는 서버 오류). 중복 조사를 막기 위해 다시 보내지 않는다. Ops Agent 콘솔 또는 Investigation Created 이벤트를 확인한다.",
-	"investigation_failed":    "조사 시작 실패: 웹훅에 연결하지 못했거나 요청이 계속 거절됐다(요청 미전송). 수동 조사가 필요하다.",
-	"investigation_rejected":  "조사 시작 거부: 웹훅이 요청을 거부했다(인증·형식). 설정을 확인한다.",
-	"investigation_blocked":   "조사 시작 안 함: 증거 파일을 S3에 저장하지 못했다. 증거 없이 조사를 시작하지 않는다. 수집기 로그와 S3 권한을 확인한다.",
-	"no_task":                 "조사 시작 확인 안 됨: 웹훅은 성공했지만 일정 시간 동안 확정된 조사 ID(task_id)가 연결되지 않았다. Ops Agent 콘솔에서 조사가 시작됐는지 확인한다.",
-	// Collector 감시 루프
-	"investigation_timeout":   "조사 결과 대기 시간 초과: 조사가 연결됐지만 정해진 시간 안에 완료·실패 이벤트가 오지 않았다. Ops Agent 콘솔에서 조사 상태를 확인한다.",
-	"report_timeout":          "복구 승인 요청 미완료: 승인 요청을 만들기 시작했지만 정해진 시간 안에 끝나지 않았다. 이벤트 처리 Lambda 로그를 확인하고 증거로 수동 대응한다.",
-	"recovery_confirmed":      "복구 확인 완료: 승인된 조치가 실제로 적용됐고 알림 조건이 해소된 것을 확인했다. 알림 조건 기준의 확인이며, 근본 원인이 해결됐다는 뜻은 아니다(임시 완화일 수 있다).",
-	"recovery_persist":        "복구 후 장애 지속 의심: 복구 적용 뒤 두 번 확인했지만 알림 조건이 계속 유지된다. 추가 조사가 필요하다.",
-	"recovery_unconfirmed":    "복구 결과 확인 필요: 복구 적용 또는 장애 해소를 확인하지 못했다(실패로 단정하지 않는다). Argo CD·롤아웃·알림 상태를 직접 확인한다.",
-	"approval_request_failed": "복구 승인 요청 실패: Slack 게시 또는 기록에 실패했다. 자동으로 다시 요청하지 않는다. 증거와 조사 결과로 수동 대응한다.",
-	// 이벤트 처리 Lambda(L4)가 추가
-	"ops_failed":              "Ops Agent 조사 실패: 조사가 Failed 상태로 끝났다. 증거로 수동 조사한다.",
-	"ops_timed_out":           "Ops Agent 조사 시간 초과: 조사가 Timed Out 상태로 끝났다. 증거로 수동 조사한다.",
-	"ops_cancelled":           "Ops Agent 조사 취소: 조사가 Cancelled 상태로 끝났다. 필요하면 수동으로 다시 시작한다.",
-	"ops_linked":              "Ops Agent 조사 연결됨: 이 조사가 다른 조사·사건에 연결(Linked)돼 결과가 오지 않는다. 복구 승인 요청을 만들지 않았다. Ops Agent 콘솔에서 연결 대상을 확인한다.",
-	"ops_summary_unavailable": "Ops Agent 조사 요약 확인 불가: 조사는 끝났지만 요약을 조회하거나 저장하지 못했다. 복구 승인 요청을 만들지 않았다. Ops Agent 콘솔에서 조사 결과를 확인하고 수동 대응한다.",
-	"ops_occurrence_mismatch": "조사 결과가 현재 발생과 맞지 않음: 조사가 같은 사건의 이전 발생(재발 전)에 대한 것이다. 현재 장애의 복구 승인 절차로 연결하지 않았다. 필요하면 현재 증거로 새로 조사한다.",
-	"ops_match_conflict":      "조사와 사건의 연결 불확실: 조사 요약에 다른 사건 번호가 함께 나온다. 복구 승인 요청을 만들지 않았다. 조사 결과를 확인해 어느 사건의 조사인지 사람이 판단한다.",
-	"ops_skipped":             "Ops Agent 조사 건너뜀: 조사가 Skipped 상태로 끝나 결과가 없다. 복구 승인 요청을 만들지 않았다. 증거로 수동 조사한다.",
-}
-
-// rootTodo 는 예외 스레드 루트에 붙이는 안내다.
-const rootTodo = "이 스레드가 이 사건의 정식 스레드다. 복구 승인 요청과 승인은 이 스레드에서만 유효하다."
-
 // statusReleased 는 요청을 보내지 않고 내려놓은 선점이다(다른 작업자가 넘겨받을 수 있다).
 const statusReleased = "released"
 
@@ -282,50 +251,6 @@ func (p *Pipeline) stale(claimedAt incident.Timestamp) bool {
 func (p *Pipeline) putJSON(ctx context.Context, key string, v any, etag string) (string, error) {
 	b, _ := json.Marshal(v)
 	return p.Store.Put(ctx, key, b, store.Cond{IfMatch: etag})
-}
-
-// noticeText 는 알림 한 건의 문구다(INC 없이).
-func noticeText(st *incident.State, n incident.Notice) string {
-	text := NoticeText[n.Kind]
-	if text == "" {
-		text = "자동화 예외: " + n.Kind
-	}
-	if strings.HasPrefix(n.Kind, "investigation_") && st.Investigation != nil && st.Investigation.HTTPStatus != 0 {
-		text += fmt.Sprintf(" (HTTP %d)", st.Investigation.HTTPStatus)
-	}
-	if n.Detail != "" {
-		text += " 상세: " + n.Detail
-	}
-	return text
-}
-
-// rootText 는 자동화 예외 스레드의 첫 메시지다: 대상, 증상, 실패 단계, 증거 위치, 사람이 할 일.
-func (p *Pipeline) rootText(st *incident.State, first incident.Notice) string {
-	k := st.Key
-	lines := []string{
-		fmt.Sprintf("[자동화 예외] *%s* `%s` %s/%s (%s/%s)", st.IncidentID, k.FaultClass, k.Namespace, k.Workload, k.Environment, k.Cluster),
-		fmt.Sprintf("알림: %s (%s), 시작 %s, 상태 %s", st.Alertname, st.Severity, incident.ISO(st.OpenedAt.Time), st.Status),
-		"실패 단계: " + noticeText(st, first),
-	}
-	ev := st.EvidenceSummary
-	if ev != nil {
-		for i, h := range ev.Highlights {
-			if i == 3 {
-				break
-			}
-			lines = append(lines, "• "+h)
-		}
-	}
-	switch {
-	case st.Steps["evidence"] == incident.StepFailed:
-		lines = append(lines, fmt.Sprintf("증거: 저장 실패(s3://%s/%s 에 일부만 있을 수 있다)", p.Bucket, st.Prefix))
-	case ev != nil && ev.Errors > 0:
-		lines = append(lines, fmt.Sprintf("증거: s3://%s/%s (수집 실패 %d건)", p.Bucket, st.Prefix, ev.Errors))
-	default:
-		lines = append(lines, fmt.Sprintf("증거: s3://%s/%s", p.Bucket, st.Prefix))
-	}
-	lines = append(lines, rootTodo)
-	return mask.Text(strings.Join(lines, "\n"))
 }
 
 // exceptionThread 는 정식 스레드가 없을 때 자동화 예외 루트를 게시하고 그 ts 를 돌려준다. 루트에 담은 알림(first)은 처리한 것으로 지운다.
@@ -620,7 +545,7 @@ func (p *Pipeline) notices(ctx context.Context, key, id string) {
 		if !p.claimNotice(ctx, key, id, nid) {
 			continue // 다른 작업자가 게시 중이거나 이미 게시했다
 		}
-		if _, err := p.Slack.Post(ctx, token, mask.Text(st.IncidentID+" "+noticeText(st, n)), thread); err != nil {
+		if _, err := p.Slack.Post(ctx, token, noticeMessage(st, n), thread); err != nil {
 			p.log().Warn("notice failed", "incident_id", id, "err", mask.Err(err))
 			p.releaseNotice(ctx, key, id, nid)
 			return // 다음 감시 루프에서 다시 시도

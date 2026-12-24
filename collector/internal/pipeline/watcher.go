@@ -162,6 +162,14 @@ func (w *Watcher) recovery(ctx context.Context, key string, st *incident.State) 
 	// 그때는 다음 감시 루프가 새 상태로 다시 판단한다.
 	commit := func(kind, detail string) *incident.State {
 		rc.Detail = mask.Cut(detail, 300)
+		// 결과를 알리는 판정이면 보고에 보여 줄 현재 값을 읽는다. 실패해도 판정과 알림은 그대로다.
+		if obs, ok := w.Recovery.(RecoveryObserver); ok && kind != "" {
+			if o, err := obs.Observe(ctx, st); err != nil {
+				w.log().Warn("복구 후 상태 조회 실패(판정에는 영향 없음)", "incident_id", st.IncidentID, "err", mask.Err(err))
+			} else {
+				rc.Observed = o
+			}
+		}
 		next, id := *rc, "recovery-"+short+"-"+kind
 		s, err := w.Mgr.Mutate(ctx, key, st.IncidentID, func(s *incident.State) bool {
 			if s.LastAction == nil || s.LastAction.ActionID != next.ActionID || !sameCheck(s.RecoveryCheck, st.RecoveryCheck) ||
@@ -271,6 +279,11 @@ func (w *Watcher) recovery(ctx context.Context, key string, st *incident.State) 
 		}
 	}
 	return st
+}
+
+// RecoveryObserver 는 복구 보고에 보여 줄 값을 읽을 수 있는 Recovery 구현이다(선택). 판정에는 쓰지 않는다.
+type RecoveryObserver interface {
+	Observe(ctx context.Context, st *incident.State) (*incident.RecoveryObserved, error)
 }
 
 // sameCheck 는 두 확인 상태가 같은 조치의 같은 판정인가다.

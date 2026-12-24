@@ -23,6 +23,38 @@ class SummaryUnavailable(Exception):
         self.reason = reason
 
 
+REPORT_TYPES = ("investigation_summary", "finding", "mitigation_summary")
+REPORT_PAGES = 5  # 종류별. 보고서 표시용이라 다 읽지 못해도 된다
+
+
+def fetch_report_records(client: Any, agent_space_id: str, execution_id: str | None) -> dict[str, Any]:
+    """보고서 대체 표시에 쓰는 구조화 기록. 어떤 실패도 빈 값이다(승인 절차에 영향이 없다)."""
+    out: dict[str, Any] = {}
+    if not execution_id:
+        return out
+    for kind in REPORT_TYPES:
+        try:
+            pages = client.get_paginator("list_journal_records").paginate(
+                agentSpaceId=agent_space_id, executionId=execution_id, recordType=kind)
+            found: list[dict[str, Any]] = []
+            for n, page in enumerate(pages, start=1):
+                for rec in page.get("records", []) or []:
+                    if rec.get("recordType") != kind:
+                        continue
+                    content = rec.get("content")
+                    if isinstance(content, str):
+                        content = json.loads(content)
+                    if isinstance(content, dict):
+                        found.append(content)
+                if n >= REPORT_PAGES:
+                    break
+            if found:
+                out["findings" if kind == "finding" else kind] = found if kind == "finding" else found[-1]
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
 def fetch_summary(client: Any, agent_space_id: str, execution_id: str | None, record_id: str | None) -> str:
     if not execution_id:
         raise SummaryUnavailable("이벤트에 execution_id 가 없다")

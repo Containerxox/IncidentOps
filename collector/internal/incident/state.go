@@ -176,6 +176,22 @@ type RecoveryCheck struct {
 	CheckedAt Timestamp `json:"checked_at"`
 	Detail    string    `json:"detail,omitempty"`
 	Recorded  bool      `json:"recorded,omitempty"` // 이 결과를 사건 폴더(recovery/)에 저장했다
+	// Observed 는 판정할 때 읽은 현재 값이다. 보고·감사 표시용이며 판정에는 쓰지 않는다.
+	Observed *RecoveryObserved `json:"observed,omitempty"`
+}
+
+// RecoveryObserved 는 복구 판정 시점의 Deployment 상태다.
+type RecoveryObserved struct {
+	Deployment string        `json:"deployment"`
+	Desired    int32         `json:"desired"`
+	Ready      int32         `json:"ready"`
+	NewPods    []ObservedPod `json:"new_pods,omitempty"`
+}
+
+// ObservedPod 는 조치 뒤에 만들어진 Ready Pod 다.
+type ObservedPod struct {
+	Name string `json:"name"`
+	UID  string `json:"uid"`
 }
 
 // Final 은 더 확인하지 않는 상태인가.
