@@ -34,9 +34,11 @@ type RecoveryRecord struct {
 	AppliedAt     Timestamp `json:"applied_at"`
 	CheckedAt     Timestamp `json:"checked_at"`
 	Detail        string    `json:"detail,omitempty"`
-	ThreadTS      string    `json:"thread_ts,omitempty"`
-	RecordedAt    Timestamp `json:"recorded_at"`
-	Key           string    `json:"record_key"` // 이 기록의 S3 키
+	// Observed 는 판정 시점의 복구 후 상태다(이전 기록에는 없다).
+	Observed   *RecoveryObserved `json:"observed,omitempty"`
+	ThreadTS   string            `json:"thread_ts,omitempty"`
+	RecordedAt Timestamp         `json:"recorded_at"`
+	Key        string            `json:"record_key"` // 이 기록의 S3 키
 }
 
 // maxUnsavedRecoveries 는 새 사건 상태에 실어 보내는 미저장 기록 수의 한도다(상태 객체가 계속 커지지 않게 한다).
@@ -56,7 +58,7 @@ func (s *State) recoveryRecord() *RecoveryRecord {
 	}
 	r := &RecoveryRecord{RecordVersion: 1, IncidentID: s.IncidentID, StateKey: s.Key.StateKey(), TaskID: s.TaskID, ActionID: rc.ActionID,
 		ActionRecord: "actions/" + s.IncidentID + "/" + rc.ActionID + ".json", Status: rc.Status, Final: rc.Final(),
-		AppliedAt: rc.AppliedAt, CheckedAt: rc.CheckedAt, Detail: mask.Text(rc.Detail), ThreadTS: s.ThreadTS(),
+		AppliedAt: rc.AppliedAt, CheckedAt: rc.CheckedAt, Detail: mask.Text(rc.Detail), Observed: rc.Observed, ThreadTS: s.ThreadTS(),
 		Key: s.Prefix + "recovery/" + rc.ActionID + ".json"}
 	if la := s.LastAction; la != nil && la.ActionID == rc.ActionID {
 		occ := la.Occurrence

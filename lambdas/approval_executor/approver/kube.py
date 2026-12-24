@@ -99,6 +99,17 @@ class Client:
             raise KubeError("Pod 가 너무 많다(목록이 잘렸다)")
         return [p for p in data["items"] if isinstance(p, dict)]
 
+    def whoami(self) -> str:
+        """API 서버가 보는 이 요청의 주체(SelfSubjectReview). 감사 표시용이며 실패하면 빈 문자열이다."""
+        r = http.call("POST", self._endpoint + "/apis/authentication.k8s.io/v1/selfsubjectreviews", headers=self._headers(),
+                      body={"apiVersion": "authentication.k8s.io/v1", "kind": "SelfSubjectReview"}, timeout=self._timeout,
+                      context=self._ctx)
+        if r.status not in (200, 201):
+            return ""
+        data = r.json()
+        user = ((data or {}).get("status") or {}).get("userInfo") or {}
+        return str(user.get("username") or "")
+
     def delete_pod(self, name: str, uid: str, trace: Trace) -> http.Response:
         """UID 가 다르면 API 서버가 409 Conflict 로 거부한다 [확인: DeleteOptions.preconditions]. 자동 재시도 없음.
 

@@ -38,4 +38,6 @@ def verify_pod(kube: Any, st: dict[str, Any], act: actions.Action, now: datetime
                 dep = kube.get_deployment(str(dref["name"]))
         pods = kube.list_pods()
     p, warnings, info = rules.pod_problems(pod, rs, dep, act.target, key, pods, now)
+    if dep is not None:
+        info = {**info, "desired": (dep.get("spec") or {}).get("replicas")}  # 표시·감사용(조건 판단에 쓰지 않는다)
     return problems + p, warnings, info
