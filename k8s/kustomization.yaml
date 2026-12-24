@@ -15,3 +15,5 @@ resources:
   - collector/externalsecret.yaml
   # Frontend Blackbox Probe(단계 5, 2026-12-23). Exporter 는 Config 저장소의 blackbox-exporter 앱
   - probe/frontend-probe.yaml
+  # L4 읽기 RBAC 와 승인 수신기(T7). 이미지·채널은 Config 의 Dev Argo 앱이 넣는다: Config 를 먼저 병합한 뒤 이 줄을 push 한다
+  - recovery
