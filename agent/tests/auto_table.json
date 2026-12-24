@@ -1,0 +1,5 @@
+{
+  "oom": {"cause": "memory_leak", "skill_cause": "메모리 누수"},
+  "not-ready": {"cause": "process_hung", "skill_cause": "프로세스 멈춤"},
+  "crash": {"cause": "recovered_waiting", "skill_cause": "원인 해소 뒤 재시작 대기"}
+}
