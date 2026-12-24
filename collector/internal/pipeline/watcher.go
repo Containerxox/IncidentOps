@@ -212,6 +212,9 @@ func (w *Watcher) recovery(ctx context.Context, key string, st *incident.State) 
 			}
 			rc.Status, rc.AppliedAt, rc.Detail = incident.RecoveryApplied, incident.TS(at), detail
 			if !resolved {
+				if la.Kind == "pr_merge" {
+					return commit("config_pr_applied", detail) // 배포 확인을 알린다. 복구 확인은 아직이다
+				}
 				return save()
 			}
 		case errors.Is(err, evidence.ErrUncertain):

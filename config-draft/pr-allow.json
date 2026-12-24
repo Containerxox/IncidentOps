@@ -1,0 +1,3 @@
+{
+  "apps/io-lab/deployment.yaml": {"deployment": "io-lab-oom", "container": "app", "max": "1Gi"}
+}

@@ -105,7 +105,7 @@ func run(log *slog.Logger) error {
 		Cfg: evidence.Config{TargetNamespace: s.TargetNamespace, KedaNamespace: s.KedaNamespace, KarpenterNamespace: s.KarpenterNamespace,
 			ArgoNamespace: s.ArgoNamespace, ConfigRepoURL: s.ConfigRepoURL, CallTimeout: s.EvidenceCallTimeout, Concurrency: s.EvidenceConcurrency,
 			FileMaxBytes: s.EvidenceFileMax, TotalMaxBytes: s.EvidenceTotalMax, RangeWindow: s.RangeWindow, RangeStep: s.RangeStep,
-			NodeJournal: s.NodeJournal, MinRouteSamples: s.MinRouteSamples},
+			NodeJournal: s.NodeJournal, MinRouteSamples: s.MinRouteSamples, ConfigPRWorkloads: s.ConfigPRWorkloads},
 		Log: log,
 	}
 	// Ops Agent 웹훅·Slack 봇 토큰은 Pod Identity 로 Secrets Manager 에서 직접 읽는다(D45). 시작할 때는 조회하지 않는다:

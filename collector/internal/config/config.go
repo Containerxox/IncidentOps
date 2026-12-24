@@ -62,12 +62,13 @@ type Settings struct {
 	RangeWindow         time.Duration // [가정] OOM 메모리 추이 기간
 	RangeStep           time.Duration // [가정]
 
-	StepMaxAttempts int
-	WatchInterval   time.Duration
-	Workers         int           // [가정]
-	QueueSize       int           // [가정]
-	JobTimeout      time.Duration // [가정]
-	ShutdownTimeout time.Duration // [가정] terminationGracePeriodSeconds(45) 안에 끝나야 한다
+	StepMaxAttempts   int
+	WatchInterval     time.Duration
+	Workers           int           // [가정]
+	QueueSize         int           // [가정]
+	JobTimeout        time.Duration // [가정]
+	ShutdownTimeout   time.Duration // [가정] terminationGracePeriodSeconds(45) 안에 끝나야 한다
+	ConfigPRWorkloads string        // 설정 복원 PR 대상 workload(쉼표 구분). 비어 있으면 긴 이력을 수집하지 않는다
 }
 
 // Defaults 는 기본값이다.
@@ -99,6 +100,7 @@ func FromEnv(getenv func(string) string) (Settings, error) {
 		"IO_CONFIG_REPO_URL": &s.ConfigRepoURL, "IO_KEDA_NAMESPACE": &s.KedaNamespace, "IO_KARPENTER_NAMESPACE": &s.KarpenterNamespace,
 		"IO_ARGOCD_NAMESPACE": &s.ArgoNamespace, "IO_LISTEN_ADDR": &s.ListenAddr, "IO_SECRETS_DIR": &s.SecretsDir, "IO_WEBHOOK_AUTH": &s.WebhookAuth,
 		"IO_AWS_RESOURCE_HINTS":       &s.AWSResourceHints,
+		"IO_CONFIG_PR_WORKLOADS":      &s.ConfigPRWorkloads,
 		"IO_SECRET_OPS_AGENT_WEBHOOK": &s.SecretOpsAgentWebhook, "IO_SECRET_SLACK_BOT": &s.SecretSlackBot,
 	}
 	for k, p := range str {

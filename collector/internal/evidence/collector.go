@@ -51,6 +51,7 @@ type Config struct {
 	RangeStep          time.Duration // OOM 메모리 추이 간격(기본 30s)
 	NodeJournal        bool          // 노드 journal(Loki) 질의. Config I8 적용 전에는 false
 	MinRouteSamples    int           // route 별 5xx 비율을 요약에 쓰는 최소 요청 수(5분, 기본 20 [가정])
+	ConfigPRWorkloads  string        // 설정 복원 PR 대상 workload(쉼표 구분). 기본 비어 있음
 }
 
 // Bundle 은 수집 결과다. Files 는 마스킹·크기 제한을 마친 JSON 값이다.
@@ -245,6 +246,9 @@ func (c *Collector) Collect(ctx context.Context, st *incident.State) Bundle {
 	}
 	if len(plan.Notes) > 0 {
 		r.set("notes", plan.Notes) // 이미 goroutine 이 돌고 있으므로 잠금을 거친다(-race 로 발견)
+	}
+	if k.FaultClass == "oom" && len(plan.Deployments) == 1 && listed(c.Cfg.ConfigPRWorkloads, k.Workload) {
+		r.spawn("config_history", func() { r.configHistory(k.Namespace, plan.Deployments[0]) })
 	}
 	r.changesFor(plan.ArgoApps)
 	r.wg.Wait()
@@ -694,7 +698,7 @@ func mib(b float64) string { return fmt.Sprintf("%.0fMi", b/(1<<20)) }
 
 // fileOrder 는 사건 전체 크기 제한에서 먼저 남길 파일 순서다(작고 중요한 것 먼저, 로그는 뒤).
 // 이름의 "." 앞부분(기본 이름)으로 순서를 정한다(deployment.relay 는 deployment 자리).
-var fileOrder = []string{"alert", "notes", "deployment", "pods", "node", "pods_on_node", "scaledobject", "nodepools", "pending_pods",
+var fileOrder = []string{"alert", "notes", "deployment", "config_history", "pods", "node", "pods_on_node", "scaledobject", "nodepools", "pending_pods",
 	"events", "metrics", "metrics_range", "changes", "logs", "loki_app", "loki_keda", "loki_karpenter", "loki_node_journal"}
 
 func (c *Collector) finalize(r *run) Bundle {

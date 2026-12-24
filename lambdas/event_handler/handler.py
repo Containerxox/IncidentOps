@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 from typing import Any
 
 import boto3
@@ -33,8 +35,17 @@ def build(cfg: Config) -> Processor:
         return slack.token_from_secret(sm, cfg.slack_token_secret)
 
     cluster = kube.Client(cfg.eks_endpoint, cfg.eks_ca_pem, lambda: kube.eks_token(session.get_credentials(), cfg.eks_cluster, cfg.region))
+    config_pr = None
+    function = os.environ.get("IO_CONFIG_PR_FUNCTION", "").strip()
+    if function:
+        lambdas = session.client("lambda")
+
+        def config_pr(payload: dict[str, str]) -> None:
+            lambdas.invoke(FunctionName=function, InvocationType="Event", Payload=json.dumps(payload).encode())
+
     proposer = Proposer(ProposeConfig.from_env(),
-                        ProposeDeps(store=ApproverStore(s3, cfg.bucket), slack=approver_slack.Client(token), kube=cluster))
+                        ProposeDeps(store=ApproverStore(s3, cfg.bucket), slack=approver_slack.Client(token), kube=cluster,
+                                    config_pr=config_pr))
     deps = Deps(
         store=S3Store(s3, cfg.bucket),
         journal=session.client("devops-agent"),

@@ -29,7 +29,8 @@ log = logging.getLogger("approver")
 MAX_EVIDENCE_FILES = 40  # [가정]
 MAX_EVIDENCE_BYTES = 2_000_000  # [가정] 파일 하나. 넘으면 다 확인하지 못한 것이므로 요청하지 않는다
 THREAD_CLAIM_STALE = timedelta(seconds=120)  # Collector 의 예외 루트 게시 선점을 기다리는 시간
-POSTED, SKIPPED, FAILED, EXISTS = "posted", "skipped", "failed", "exists"
+POSTED, SKIPPED, FAILED, EXISTS, CONFIG_PR = "posted", "skipped", "failed", "exists", "config_pr"
+CONFIG_REASON = "설정 복원 Draft PR 을 검토한다(값과 생성 여부는 L6 가 판단한다)"
 
 
 @dataclass
@@ -39,11 +40,12 @@ class Deps:
     kube: Any  # kube.Client(읽기 권한)
     now: Callable[[], datetime] = timeutil.now
     sleep: Callable[[float], None] = time.sleep
+    config_pr: Callable[[dict[str, str]], None] | None = None  # L6 비동기 호출. 없으면 기능이 꺼져 있다
 
 
 @dataclass
 class Result:
-    outcome: str  # posted | skipped | failed | exists
+    outcome: str  # posted | skipped | failed | exists | config_pr
     reason: str = ""
     action_id: str = ""
     warnings: list[str] = field(default_factory=list)
@@ -63,7 +65,12 @@ class Proposer:
         if st.get("incident_id") != incident_id:
             return Result(SKIPPED, "사건이 바뀌었다")
         if st.get("report") is not None:
+            # 게시 뒤 L6 호출 전에 중단됐을 수 있다. L6 는 중복 호출에 안전하다
+            if obj(l5(st), "proposal").get("config_pr") and st.get("config_pr") is None:
+                self._request_pr(state_key, st, incident_id, request_id)
             return Result(EXISTS)
+        if self._config_candidate(st, summary):
+            return self._skip(state_key, st, incident_id, request_id, CONFIG_REASON, self._diagnose(summary, records), config=True)
         why, act, info, warnings = self._select(st, incident_id, summary)
         diag = self._diagnose(summary, records)
         if why:
@@ -78,6 +85,38 @@ class Proposer:
         except Exception as e:  # noqa: BLE001
             log.warning(json.dumps({"event": "diagnose_failed", "error": mask.err(e)}))
             return {"source": "none"}
+
+    # ---- 설정 복원 PR ----
+    def _config_candidate(self, st: dict[str, Any], summary: str) -> bool:
+        """L6 로 넘길지만 판단한다. 값 계산과 실제 검증은 L6 가 다시 한다."""
+        key = obj(st, "key")
+        if (self.d.config_pr is None or str(key.get("workload", "")) not in self.cfg.pr_workloads
+                or st.get("status") != "open" or st.get("reopen_count") != 0):
+            return False
+        container, why = directive.config_candidate(summary, key)
+        if why:
+            log.info(json.dumps({"event": "config_candidate_rejected", "reason": mask.text(why)}, ensure_ascii=False))
+        return bool(container) and not directive.scan({"investigation_summary.md": summary}, evidence=False)
+
+    def _request_pr(self, skey: str, st: dict[str, Any], inc: str, rid: str) -> None:
+        assert self.d.config_pr is not None
+        try:
+            self.d.config_pr({"incident_id": inc, "state_key": skey, "task_id": str(st.get("task_id") or "")})
+        except Exception as e:  # noqa: BLE001 - 호출 실패는 알리고 끝낸다
+            log.warning(json.dumps({"event": "config_pr_invoke_failed", "incident": inc, "error": mask.err(e)}))
+
+            def fn(s: dict[str, Any]) -> bool:
+                if s.get("incident_id") != inc:
+                    return False
+                pending = s.get("pending_notices") if isinstance(s.get("pending_notices"), list) else []
+                pending.append({"id": f"config_pr_failed-{rid}", "kind": "config_pr_failed", "detail": "PR 생성 함수를 호출하지 못했다"})
+                s["pending_notices"] = pending
+                return True
+
+            try:
+                mutate(self.d.store, skey, fn, sleep=self.d.sleep)
+            except (Unavailable, Gone):
+                pass
 
     # ---- 확인(읽기만) ----
     def _select(self, st: dict[str, Any], inc: str, summary: str) -> tuple[str, actions.Action | None, dict[str, Any], list[str]]:
@@ -140,7 +179,7 @@ class Proposer:
         return {"status": status, "request_id": request_id, "requested_at": timeutil.iso(self.d.now()), "occurrence": 0,
                 "bound_at": None, **extra}
 
-    def _skip(self, skey: str, st: dict[str, Any], inc: str, rid: str, why: str, diag: dict[str, str]) -> Result:
+    def _skip(self, skey: str, st: dict[str, Any], inc: str, rid: str, why: str, diag: dict[str, str], config: bool = False) -> Result:
         """자동 복구 대상이 아니다. 조사 보고서를 한 번만 게시한다(report 를 먼저 선점해 재시도가 두 번 올리지 않게 한다)."""
         reason = mask.cut(why, 400)
         try:
@@ -150,7 +189,7 @@ class Proposer:
             return Result(SKIPPED, reason)
         ts = text = ""
         try:
-            text = report.investigation_only(st, inc, diag, reason)
+            text = report.config_review(st, inc, diag) if config else report.investigation_only(st, inc, diag, reason)
             ts = self.d.slack.post(self.cfg.slack_channel, root, text)
         except Exception as e:  # noqa: BLE001 - 게시 실패가 판단 결과(실행하지 않음)를 바꾸지 않는다
             log.warning(json.dumps({"event": "report_post_failed", "incident": inc, "error": mask.err(e)}))
@@ -163,7 +202,7 @@ class Proposer:
             rep["status"] = "skipped"
             th = obj(s, "thread")
             ax = l5(s)
-            ax["proposal"] = {"state": "skipped", "reason": reason, "at": now}
+            ax["proposal"] = {"state": "skipped", "reason": reason, "at": now, **({"config_pr": True} if config and ts else {})}
             ax["diagnosis"] = diag
             if ts:
                 if th.get("status") != "posted":
@@ -182,6 +221,9 @@ class Proposer:
             mutate(self.d.store, skey, fn, sleep=self.d.sleep)
         except (Unavailable, Gone) as e:
             log.warning(json.dumps({"event": "state_save_failed", "incident": inc, "error": mask.err(e)}))
+        if config and ts:
+            self._request_pr(skey, st, inc, rid)
+            return Result(CONFIG_PR, reason)
         return Result(SKIPPED, reason)
 
     def _record_skip(self, skey: str, inc: str, rid: str, reason: str) -> None:

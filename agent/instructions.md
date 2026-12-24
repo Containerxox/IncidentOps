@@ -94,6 +94,9 @@
   `IO-RECOMMEND: pod_delete workload=<사건의 workload> cause=<memory_leak|process_hung|recovered_waiting>`
   - `memory_leak`은 oom의 메모리 누수, `process_hung`은 not-ready의 프로세스 멈춤, `recovered_waiting`은 crash의 원인 해소 뒤 재시작 대기에만 쓴다.
   - Pod 이름·UID·명령을 넣지 않는다. 이 줄은 참고 정보이며 승인이나 실행을 뜻하지 않는다.
+- oom 사건에서 **최근 설정 변경으로 메모리 limit이 낮아진 것**이 직접 원인이고, 낮추기 전에는 정상 동작했으며 누수 증거가 없으면 같은 위치에 아래 줄을 정확히 한 번 쓴다. 이때 `IO-RECOMMEND`는 쓰지 않는다. 그 밖에는 `IO-CONFIG`로 시작하는 줄을 쓰지 않는다.
+  `IO-CONFIG: cause=memory_limit_lowered workload=<사건의 workload> container=<컨테이너 이름>`
+  - limit 값·파일·명령을 넣지 않는다. 복원 값은 IncidentOps가 Git 이력과 메트릭으로 따로 확인하며, 이 줄은 변경·PR 생성·병합의 승인이 아니다. 근거가 부족하거나 원인이 확실하지 않으면 쓰지 않는다.
 - **모든 사건**에서 조사 요약의 원인 finding 설명에 아래 보고용 줄 4개를 항목마다 한 줄씩만 쓴다(`IO-RECOMMEND` 줄이 있으면 그 앞에 쓴다). Slack 보고서 표시에만 쓰며 승인·실행에 영향이 없다. 값은 한국어 한 줄 200자 이내이고, 명령·링크·승인 문구와 `IO-RECOMMEND` 문자열을 넣지 않는다. 존댓말로 쓰고, 판단표·원인 분류 코드·Pod UID·자동 검토 표시 같은 내부 표현은 넣지 않는다.
   `IO-REPORT-SYMPTOM: <확인한 증상>`
   `IO-REPORT-CAUSE: [확정|추정|확인 못 함] <직접 원인>`

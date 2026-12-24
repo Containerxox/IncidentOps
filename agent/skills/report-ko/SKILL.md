@@ -33,6 +33,6 @@ description: Korean format for the Slack incident summary card and thread replie
 | 9 | 상세 결과 | 카드의 조사 보기 버튼을 안내한다. 주소를 직접 만들지 않는다 |
 
 ## 4. 넣지 않는 것
-- `IO-RECOMMEND` 줄, 셸·kubectl 명령, 비밀값, 다른 사건의 ID.
+- `IO-RECOMMEND` 줄, `IO-CONFIG` 줄, 셸·kubectl 명령, 비밀값, 다른 사건의 ID.
 - 승인하라는 요청이나 승인 문구. 승인 요청은 IncidentOps가 별도 메시지로 올린다.
 - 증거 원문 로그의 긴 인용.

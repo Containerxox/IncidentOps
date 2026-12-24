@@ -2,6 +2,7 @@ package evidence
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -11,6 +12,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/Containerxox/IncidentOps/collector/internal/incident"
@@ -137,6 +139,9 @@ func (c *Collector) mergeApplied(ctx context.Context, st *incident.State) (bool,
 		return false, time.Time{}, "", uncertain("Argo 앱 %s 없음", la.ArgoApp)
 	}
 	app := SummarizeApplication(u, "")
+	if fix, ok := configFix(st); ok {
+		return c.configApplied(ctx, st, app, fix)
+	}
 	cur, sync, health := fmt.Sprint(app["revision"]), fmt.Sprint(app["sync"]), fmt.Sprint(app["health"])
 	var deployed time.Time
 	laterRev := ""
@@ -200,6 +205,90 @@ func (c *Collector) mergeApplied(ctx context.Context, st *incident.State) (bool,
 		}
 	}
 	return true, at, "Argo 동기화(Synced, 현재 Revision = merge SHA)와 롤링 업데이트 완료 기준", nil
+}
+
+// ConfigFix 는 L6 가 상태에 남긴 설정 복원 PR 의 대상과 값이다(state.config_pr).
+type ConfigFix struct {
+	ActionID   string `json:"action_id"`
+	Deployment string `json:"deployment"`
+	Container  string `json:"container"`
+	From       string `json:"from"`
+	To         string `json:"to"`
+	Number     int    `json:"number"`
+	URL        string `json:"url"`
+}
+
+// configFix 는 마지막 조치가 설정 복원 PR 이면 그 내용이다.
+func configFix(st *incident.State) (ConfigFix, bool) {
+	var f ConfigFix
+	if st.LastAction == nil || json.Unmarshal(st.Extra["config_pr"], &f) != nil || f.ActionID != st.LastAction.ActionID {
+		return ConfigFix{}, false
+	}
+	return f, f.Deployment != "" && f.Container != "" && f.To != ""
+}
+
+// configApplied 는 설정 복원이 클러스터에 실제로 반영됐는가다. Revision 문자열보다 실제 값을 본다:
+// Config 저장소는 다른 커밋(이미지 태그 등)이 자주 올라와 현재 Revision 이 merge SHA 와 다를 수 있다.
+// 조건: Argo Synced, merge SHA 이거나 병합 뒤에 배포된 Revision, Deployment 의 limit 이 복원 값, 롤링 업데이트 완료.
+func (c *Collector) configApplied(ctx context.Context, st *incident.State, app map[string]any, f ConfigFix) (bool, time.Time, string, error) {
+	la, k := st.LastAction, st.Key
+	if f.Deployment != k.Workload || k.Namespace != c.Cfg.TargetNamespace {
+		return false, time.Time{}, "", uncertain("설정 복원 대상이 사건의 workload 와 다르다")
+	}
+	expect, err := resource.ParseQuantity(f.To)
+	if err != nil {
+		return false, time.Time{}, "", uncertain("복원 값 형식 오류")
+	}
+	cur, sync, health := fmt.Sprint(app["revision"]), fmt.Sprint(app["sync"]), fmt.Sprint(app["health"])
+	if sync != "Synced" {
+		return false, time.Time{}, fmt.Sprintf("Argo %s 동기화 안 됨(sync=%s, health=%s)", la.ArgoApp, sync, health), nil
+	}
+	var deployed time.Time
+	if h, ok := app["history"].([]map[string]any); ok {
+		for _, x := range h {
+			at := incident.ParseTime(fmt.Sprint(x["deployedAt"]))
+			if fmt.Sprint(x["revision"]) == la.MergeSHA || !at.Before(la.ExecutedAt.Truncate(time.Second)) {
+				deployed = at
+				if fmt.Sprint(x["revision"]) == cur {
+					break
+				}
+			}
+		}
+	}
+	if deployed.IsZero() {
+		return false, time.Time{}, fmt.Sprintf("Argo %s 가 병합 뒤 Revision 을 아직 배포하지 않음(현재 %.12s)", la.ArgoApp, cur), nil
+	}
+	d, err := c.Kube.GetDeployment(ctx, k.Namespace, f.Deployment)
+	if err != nil {
+		return false, time.Time{}, "", err
+	}
+	if d == nil {
+		return false, time.Time{}, "", uncertain("Deployment %s 없음", f.Deployment)
+	}
+	limit, found := containerLimit(d, f.Container)
+	if !found || limit.Cmp(expect) != 0 {
+		return false, time.Time{}, fmt.Sprintf("Deployment 의 limit 이 아직 %s (기대 %s)", limit.String(), f.To), nil
+	}
+	if ok, why := rolledOut(d.Generation, d.Status, want(d.Spec.Replicas)); !ok {
+		return false, time.Time{}, "롤링 업데이트 진행 중(" + f.Deployment + " " + why + ")", nil
+	}
+	at := deployed
+	for _, cond := range d.Status.Conditions {
+		if cond.Type == "Progressing" && cond.Reason == "NewReplicaSetAvailable" && cond.LastUpdateTime.After(at) {
+			at = cond.LastUpdateTime.UTC()
+		}
+	}
+	return true, at, "Argo 동기화, Deployment 의 limit 복원, 롤링 업데이트 완료 기준", nil
+}
+
+func containerLimit(d *appsv1.Deployment, name string) (resource.Quantity, bool) {
+	for _, ct := range d.Spec.Template.Spec.Containers {
+		if ct.Name == name {
+			q, ok := ct.Resources.Limits[corev1.ResourceMemory]
+			return q, ok
+		}
+	}
+	return resource.Quantity{}, false
 }
 
 func want(r *int32) int32 {

@@ -82,7 +82,11 @@ type Notice struct {
 
 // infoNotices 는 정보성 알림이다. 정식 스레드가 생길 때까지 기다린다(이 알림만으로 스레드를 만들지 않는다).
 // 그 밖의 종류(모르는 종류 포함)는 자동화 예외로 보고 스레드가 없으면 Collector 가 예외 스레드를 만든다.
-var infoNotices = map[string]bool{"resolved": true, "reopened": true, "recovery_confirmed": true}
+var infoNotices = map[string]bool{"resolved": true, "reopened": true, "recovery_confirmed": true,
+	// 설정 복원 PR 알림. L6 는 사건 스레드가 있을 때만 PR 을 만들므로 예외 스레드를 새로 열지 않는다
+	"config_pr_opened": true, "config_pr_refused": true, "config_pr_failed": true, "config_pr_uncertain": true, "config_pr_stale": true,
+	"config_pr_closed": true, "config_pr_modified": true, "config_pr_check_failed": true, "config_pr_reminder": true,
+	"config_pr_merged": true, "config_pr_applied": true}
 
 // IsInfoNotice 는 정보성 알림인가.
 func IsInfoNotice(kind string) bool { return infoNotices[kind] }
@@ -186,6 +190,11 @@ type RecoveryObserved struct {
 	Desired    int32         `json:"desired"`
 	Ready      int32         `json:"ready"`
 	NewPods    []ObservedPod `json:"new_pods,omitempty"`
+	// 아래는 설정 복원 PR(pr_merge)에서만 채운다
+	MemoryLimit  string `json:"memory_limit,omitempty"`
+	ArgoRevision string `json:"argo_revision,omitempty"`
+	ArgoSync     string `json:"argo_sync,omitempty"`
+	ArgoHealth   string `json:"argo_health,omitempty"`
 }
 
 // ObservedPod 는 조치 뒤에 만들어진 Ready Pod 다.

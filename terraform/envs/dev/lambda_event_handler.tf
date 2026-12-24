@@ -135,7 +135,7 @@ resource "aws_lambda_function" "event_handler" {
 
   # 비밀값이 아니라 이름·ID 만 넣는다(State 와 콘솔에 보인다). CA 데이터는 공개 인증서다
   environment {
-    variables = {
+    variables = merge({
       IO_BUCKET             = aws_s3_bucket.evidence.bucket
       IO_AGENT_SPACE_ID     = var.agent_space_id
       IO_SLACK_CHANNEL      = var.slack_channel_id
@@ -145,7 +145,7 @@ resource "aws_lambda_function" "event_handler" {
       IO_EKS_CLUSTER        = local.pg_cluster_name
       IO_EKS_ENDPOINT       = local.pg_cluster_endpoint
       IO_EKS_CA_DATA        = local.pg_cluster_ca_data
-    }
+    }, local.config_pr_event_handler_env)
   }
 
   logging_config {

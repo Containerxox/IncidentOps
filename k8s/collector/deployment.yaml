@@ -50,6 +50,9 @@ spec:
             # Config 의 패치가 env 의 0번 자리를 바꾸므로 항상 맨 앞에 둔다.
             - name: IO_SLACK_CHANNEL
               value: ""
+            # 설정 복원 Draft PR 대상 workload(쉼표 구분). 비어 있으면 꺼짐(긴 이력을 수집하지 않는다). L4 의 IO_PR_WORKLOADS 와 같아야 한다.
+            - name: IO_CONFIG_PR_WORKLOADS
+              value: ""
           readinessProbe:
             httpGet:
               path: /healthz

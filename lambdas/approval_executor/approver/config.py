@@ -47,6 +47,7 @@ class ProposeConfig:
     approval_bot_id: str
     test_workloads: frozenset[str] = frozenset()
     approval_window_seconds: int = 1800  # 승인 요청 문구에 적는 값. 판정은 L5 가 한다
+    pr_workloads: frozenset[str] = frozenset()  # 설정 복원 Draft PR 을 검토할 workload. 비어 있으면 기능이 꺼져 있다
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "ProposeConfig":
@@ -59,7 +60,10 @@ class ProposeConfig:
         raw = env.get("IO_APPROVAL_WINDOW_SECONDS", "").strip() or "1800"
         if not raw.isdigit() or int(raw) < 60:
             raise ConfigError("IO_APPROVAL_WINDOW_SECONDS 는 60 이상의 정수여야 한다")
-        return cls(vals["IO_SLACK_CHANNEL"], vals["IO_APPROVAL_BOT_ID"], test_workloads(env.get("IO_TEST_WORKLOADS", "")), int(raw))
+        pr = frozenset(x.strip() for x in env.get("IO_PR_WORKLOADS", "").split(",") if x.strip())
+        if any(not _K8S_NAME.match(x) for x in pr):
+            raise ConfigError("IO_PR_WORKLOADS 형식이 올바르지 않다")
+        return cls(vals["IO_SLACK_CHANNEL"], vals["IO_APPROVAL_BOT_ID"], test_workloads(env.get("IO_TEST_WORKLOADS", "")), int(raw), pr)
 
 
 @dataclass(frozen=True)

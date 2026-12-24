@@ -40,9 +40,21 @@ var noticeInfos = map[string]noticeInfo{
 	"ops_match_conflict":      {"⚠️", "조사와 사건의 연결 불확실", "조사 요약에 다른 사건 번호가 함께 있습니다.", noRequest, "어느 사건의 조사인지 확인해 주세요."},
 	"ops_skipped":             {"⚠️", "DevOps Agent 조사 건너뜀", "조사가 건너뜀 상태로 끝나 결과가 없습니다.", noRequest, manualCheck},
 	// 아래 셋은 복구 확인 보고서를 만들 수 없을 때(기록이 바뀐 경우)만 쓴다
-	"recovery_confirmed":   {"✅", "복구 확인 완료", "알림 조건 해소를 확인했습니다. 근본 원인이 해결됐다는 뜻은 아닙니다.", "이후 조치 기록이 바뀌어 상세 비교는 표시하지 않습니다.", "현재 상태를 확인해 주세요."},
-	"recovery_persist":     {"❌", "복구 후 장애 지속 의심", "조치 적용 뒤에도 알림 조건이 유지됐습니다.", "자동으로 다시 실행하지 않습니다.", "추가 조사가 필요합니다."},
-	"recovery_unconfirmed": {"❓", "복구 결과 확인 필요", "복구 적용이나 장애 해소를 확인하지 못했습니다.", "실패로 단정하지 않습니다.", "Deployment와 알림 상태를 직접 확인해 주세요."},
+	"recovery_confirmed": {"✅", "복구 확인 완료", "알림 조건 해소를 확인했습니다. 근본 원인이 해결됐다는 뜻은 아닙니다.", "이후 조치 기록이 바뀌어 상세 비교는 표시하지 않습니다.", "현재 상태를 확인해 주세요."},
+	"recovery_persist":   {"❌", "복구 후 장애 지속 의심", "조치 적용 뒤에도 알림 조건이 유지됐습니다.", "자동으로 다시 실행하지 않습니다.", "추가 조사가 필요합니다."},
+	// 아래는 설정 복원 PR. state.config_pr 이 있으면 configPRMessage 가 보고서로 쓰고, 없으면 이 문구를 쓴다
+	"config_pr_opened":       {"📝", "Draft PR 생성", "설정 복원 Draft PR을 만들었습니다.", "병합 전에는 아무것도 바뀌지 않습니다.", "Config 저장소의 PR을 검토해 주세요."},
+	"config_pr_refused":      {"ℹ️", "설정 복원 PR을 만들지 않음", "자동 PR 생성 조건을 확인하지 못했습니다.", "설정은 바뀌지 않았습니다.", "최근 설정 변경과 메모리 사용량을 직접 확인해 주세요."},
+	"config_pr_failed":       {"⚠️", "Draft PR 생성 실패", "Draft PR을 만들지 못했습니다.", "설정은 바뀌지 않았으며 자동으로 다시 만들지 않습니다.", "필요하면 직접 PR을 만들어 주세요."},
+	"config_pr_uncertain":    {"❓", "PR 생성 결과 확인 필요", "GitHub 응답을 받지 못해 생성 결과를 알 수 없습니다.", "다시 만들지 않고 GitHub에서 확인합니다.", "Config 저장소의 PR 목록을 확인해 주세요."},
+	"config_pr_stale":        {"⚠️", "PR 낡음, 닫음", "PR을 만든 뒤 같은 설정값이 바뀌었습니다.", "PR을 닫았으며 설정은 이 PR로 바뀌지 않습니다.", "현재 설정을 직접 확인해 주세요."},
+	"config_pr_closed":       {"🚫", "PR 종료", "PR이 병합되지 않고 닫혔습니다.", "설정은 바뀌지 않았으며 다시 만들지 않습니다.", "다른 조치가 필요한지 판단해 주세요."},
+	"config_pr_modified":     {"⚠️", "PR이 수정됨", "PR에 사람이 추가한 커밋이 있습니다.", "IncidentOps가 제안한 내용과 다를 수 있습니다.", "Files changed를 다시 확인해 주세요."},
+	"config_pr_check_failed": {"❌", "pr-check 실패", "PR의 필수 검사가 실패했습니다.", "병합하면 안 되는 상태입니다.", "병합하지 말고 검사 로그를 확인해 주세요."},
+	"config_pr_reminder":     {"⏱️", "PR 병합 대기 중", "Draft PR이 아직 병합되거나 닫히지 않았습니다.", "설정은 바뀌지 않았습니다.", "PR을 검토하거나 닫아 주세요."},
+	"config_pr_merged":       {"🔀", "PR 병합 확인", "PR이 병합됐습니다.", "배포와 복구는 아직 확인 전입니다.", "Argo CD 동기화를 지켜봐 주세요."},
+	"config_pr_applied":      {"🚀", "배포 확인", "병합한 설정이 클러스터에 반영됐습니다.", "장애 복구는 아직 확인 전입니다.", "복구 확인 결과를 기다려 주세요."},
+	"recovery_unconfirmed":   {"❓", "복구 결과 확인 필요", "복구 적용이나 장애 해소를 확인하지 못했습니다.", "실패로 단정하지 않습니다.", "Deployment와 알림 상태를 직접 확인해 주세요."},
 }
 
 var (
@@ -110,6 +122,9 @@ func noticeBody(st *incident.State, n incident.Notice, info noticeInfo) []string
 // noticeMessage 는 스레드에 올리는 알림 한 건이다. 복구 확인 결과는 보고서 형식으로 쓴다.
 func noticeMessage(st *incident.State, n incident.Notice) string {
 	if text, ok := recoveryReport(st, n); ok {
+		return text
+	}
+	if text, ok := configPRMessage(st, n); ok {
 		return text
 	}
 	info := infoFor(st, n)

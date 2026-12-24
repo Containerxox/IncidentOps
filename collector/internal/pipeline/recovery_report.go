@@ -70,6 +70,9 @@ func recoveryReport(st *incident.State, n incident.Notice) (string, bool) {
 	if n.Kind == "recovery_unconfirmed" {
 		lines = append(lines, "> 확인하지 못한 이유: "+unconfirmedReason(n.Detail))
 	}
+	if la.Kind == "pr_merge" {
+		return strings.Replace(strings.Join(append(lines, configRecovery(st, n)...), "\n"), "승인한 조치가", "병합한 설정이", 1), true
+	}
 
 	lines = append(lines, "", "📊 *복구 전후*")
 	samePod := ax.Before.UID != "" && ax.Before.UID == la.PodUID
