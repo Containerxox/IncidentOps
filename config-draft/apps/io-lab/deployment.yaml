@@ -1,0 +1,55 @@
+# IncidentOps 설정 복원 시험용 워크로드. 서비스와 무관하다.
+# 시작할 때 64Mi 를 한 번만 잡고 가만히 있는다(누수 없음). limit 128Mi 에서는 정상, 32Mi 로 낮추면 OOMKilled 가 난다.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: io-lab-oom
+  namespace: parking-guardian
+spec:
+  replicas: 1
+  # 낮춘 설정에서 장애가 드러나도록 옛 Pod 를 남기지 않는다
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: io-lab-oom
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: io-lab-oom
+    spec:
+      automountServiceAccountToken: false
+      # 서비스 Pod 와 같은 규칙: NodePool general 에만 둔다(nodeAffinity 와 toleration 이 함께 있어야 한다)
+      tolerations:
+        - key: pg/pool
+          operator: Equal
+          value: general
+          effect: NoSchedule
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: pg/pool
+                    operator: In
+                    values: [general]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: public.ecr.aws/docker/library/python:3.14-alpine
+          command: ["python", "-u", "-c", "import time; held = b'x' * (64 * 1024 * 1024); print('ready'); time.sleep(10**9)"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 128Mi

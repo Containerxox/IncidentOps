@@ -356,6 +356,17 @@ def investigation_only(st: dict[str, Any], inc: str, diag: dict[str, str], reaso
     return join(lines)
 
 
+def config_review(st: dict[str, Any], inc: str, diag: dict[str, str]) -> str:
+    """설정 오류로 보이는 사건. PR 은 아직 없다. 생성 여부는 Collector 가 같은 스레드에 알린다."""
+    lines = header(st, inc, "🟡", "장애 조사 보고 · 설정 복원 검토 중")
+    lines += [RULE, *analysis_lines(diag), RULE,
+              "🧩 *다음 단계* — 설정 복원 Draft PR 검토",
+              "• IncidentOps가 Git 변경 이력과 장애 전 메트릭을 다시 확인합니다.",
+              "• 조건을 모두 확인한 경우에만 직전 정상 값으로 되돌리는 Draft PR을 만들고, 결과를 이 스레드에 알려 드립니다.",
+              "• 아직 아무것도 바꾸지 않았습니다. PR은 운영자가 직접 검토하고 병합합니다."]
+    return join(lines)
+
+
 def verify_match(rec: dict[str, Any]) -> dict[str, Any]:
     """승인된 조치(대상·planned_calls)와 실제 시도한 요청(api_calls)의 비교. 확인할 수 없으면 not_verified."""
     target = rec.get("target") if isinstance(rec.get("target"), dict) else {}

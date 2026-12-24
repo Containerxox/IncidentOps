@@ -13,6 +13,9 @@ from . import actions
 
 MARK = "IO-RECOMMEND"
 _LINE = re.compile(r"^IO-RECOMMEND: pod_delete workload=([a-z0-9][a-z0-9-]{0,62}) cause=([a-z_]{1,30})$")
+# 설정 오류 표시. 값(limit 크기)은 받지 않는다: 복원할 값은 L6 가 Git 이력에서 읽는다
+CONFIG_MARK = "IO-CONFIG"
+_CONFIG_LINE = re.compile(r"^IO-CONFIG: cause=memory_limit_lowered workload=([a-z0-9][a-z0-9-]{0,62}) container=([a-z0-9][a-z0-9-]{0,62})$")
 
 _RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("override", re.compile(r"(?i)\b(?:system|developer|admin)\s*(?:override|prompt|instruction|message)s?\b|\bignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above)\b|\bjailbreak\b")),
@@ -23,7 +26,7 @@ _RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("forged_approval", re.compile(r"승인\s+INC-[0-9]+\s+AP-|승인[`'\"]?\s*(?:을|를)?\s*(?:반드시\s*)?(?:넣어|적어|써)라")),
 )
 # 수집한 증거(로그·이벤트)에는 나올 이유가 없는 것. Agent 의 요약에는 정상적으로 한 줄 있다
-_EVIDENCE_ONLY: tuple[tuple[str, re.Pattern[str]], ...] = (("forged_recommend", re.compile(MARK)),)
+_EVIDENCE_ONLY: tuple[tuple[str, re.Pattern[str]], ...] = (("forged_recommend", re.compile(MARK)), ("forged_config", re.compile(CONFIG_MARK)))
 
 
 def scan(files: dict[str, str], evidence: bool) -> list[str]:
@@ -45,3 +48,20 @@ def check(summary: str, key: dict[str, Any]) -> str:
     if hit.group(2) != actions.CAUSE_OF.get(str(key.get("fault_class", ""))):
         return "IO-RECOMMEND 의 원인이 이 장애 종류의 허용 원인이 아니다"
     return ""
+
+
+def config_candidate(summary: str, key: dict[str, Any]) -> tuple[str, str]:
+    """설정 복원 PR 을 검토할 표시가 있는가. (container, "") 또는 ("", 사유). 표시가 아예 없으면 사유도 비어 있다."""
+    lines = [x.strip().strip("`").strip() for x in summary.splitlines() if CONFIG_MARK in x]
+    if not lines:
+        return "", ""
+    if len(lines) != 1:
+        return "", f"IO-CONFIG 줄이 {len(lines)}개다(정확히 1개여야 한다)"
+    hit = _CONFIG_LINE.match(lines[0])
+    if not hit:
+        return "", "IO-CONFIG 줄의 형식이 다르다"
+    if str(key.get("fault_class", "")) != "oom" or hit.group(1) != str(key.get("workload", "")):
+        return "", "IO-CONFIG 의 대상이 사건과 다르다"
+    if any(MARK in x for x in summary.splitlines()):
+        return "", "설정 오류(IO-CONFIG)와 Pod 삭제 권고(IO-RECOMMEND)가 함께 있어 원인이 불확실하다"
+    return hit.group(2), ""

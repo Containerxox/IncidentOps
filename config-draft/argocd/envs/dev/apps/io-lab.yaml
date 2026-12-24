@@ -1,0 +1,23 @@
+# 시험용 앱. PG 앱과 나눠서 시험 값 변경이 서비스 배포에 섞이지 않게 한다. 지우면 시험 리소스도 함께 지워진다(finalizer).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: io-lab
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Containerxox/Parking-guardian-config.git
+    targetRevision: main
+    path: apps/io-lab
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: parking-guardian
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false

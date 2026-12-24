@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Lambda 배포 묶음(ZIP)을 만든다. Terraform(terraform/envs/dev)이 lambdas/dist/<이름>.zip 을 직접 업로드한다.
 #
-# 사용법(저장소 루트, Git Bash 또는 Linux):  bash lambdas/build.sh [event_handler|approval_executor ...]
-#   인자를 주지 않으면 둘 다 만든다. 결과물 lambdas/dist/ 는 Git 에 올리지 않는다(.gitignore 의 dist/).
+# 사용법(저장소 루트, Git Bash 또는 Linux):  bash lambdas/build.sh [event_handler|approval_executor|config_pr ...]
+#   인자를 주지 않으면 event_handler 와 approval_executor 를 만든다. config_pr(L6)은 이름을 줘야 만든다(기본 꺼진 기능). 결과물 lambdas/dist/ 는 Git 에 올리지 않는다(.gitignore 의 dist/).
 #
 # 왜 Docker 인가: Lambda(python3.14, x86_64, Amazon Linux 2023)와 같은 Python 에서 의존성을 받고 import 를 시험한다.
 #
 # 묶음 내용: handler.py + 패키지 폴더(ioevent/ 또는 approver/) + requirements.txt 의 의존성.
-# event_handler 는 approval_executor/approver 도 함께 넣는다(대상 선정·조건 규칙을 L5 와 같은 소스로 쓴다).
+# event_handler 와 config_pr 은 approval_executor/approver 도 함께 넣는다(대상 선정·조건 규칙을 L5 와 같은 소스로 쓴다).
 # 넣지 않는 것: tests/, README·*.md, __pycache__, *.pyc
 # 재현성: 파일을 이름순으로 넣고 수정 시각을 고정한다. 같은 소스·같은 의존성 버전이면 SHA256 이 같다.
 #   한계: requirements.txt 는 직접 의존성만 고정한다(botocore 등 간접 의존성은 pip 가 고른다). 실제 버전은 dist/<이름>.freeze.txt 에 남긴다.
@@ -19,7 +19,7 @@ DIST="$LAMBDAS/dist"
 IMAGE="python:3.14-slim"                        # 빌드용(pip). Lambda 런타임과 같은 Python 3.14
 TEST_IMAGE="public.ecr.aws/lambda/python:3.14"  # AWS 공식 Lambda 기본 이미지로 import 시험(AWS 리소스를 만들지 않는다)
 
-declare -A PKG=([event_handler]=ioevent [approval_executor]=approver)
+declare -A PKG=([event_handler]=ioevent [approval_executor]=approver [config_pr]=iopr)
 targets=("$@")
 [ ${#targets[@]} -eq 0 ] && targets=(event_handler approval_executor)
 
@@ -38,7 +38,7 @@ for name in "${targets[@]}"; do
   cp "$src/handler.py" "$src/requirements.txt" "$work/"
   cp -r "$src/$pkg" "$work/$pkg"
   extra=""
-  if [ "$name" = event_handler ]; then extra=approver; cp -r "$LAMBDAS/approval_executor/approver" "$work/approver"; fi
+  if [ "$name" = event_handler ] || [ "$name" = config_pr ]; then extra=approver; cp -r "$LAMBDAS/approval_executor/approver" "$work/approver"; fi
 
   echo "== $name: 의존성 설치(linux/amd64, wheel 만)"
   MSYS_NO_PATHCONV=1 docker run --rm --platform linux/amd64 -v "$(host_path "$work")":/w -w /w "$IMAGE" sh -euc '

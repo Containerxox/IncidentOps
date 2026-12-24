@@ -106,6 +106,7 @@ description: Runbook for Parking Guardian Deployment and Pod faults. Use only wh
 | 금지 | 이유 |
 |---|---|
 | 메모리 누수에 Limit 상향 | 누수는 그대로이고 다음 OOM만 늦춘다 |
+| 근거 없는 새 Limit 값 제안 | 설정 변경이 원인이면 직전 정상 값 복원만 검토한다. 값은 IncidentOps가 확인한다 |
 | 누수·코드 결함이 들어 있는 이전 버전으로 롤백 | 같은 장애가 다시 난다. 이전 버전에 결함이 없다는 증거가 필요하다 |
 | image-pull에서 Pod 삭제 | 새 Pod도 같은 이미지를 받으려다 실패한다 |
 | 이어지고 있는 설정 오류·의존성 장애에서 Pod 삭제 | 새 Pod도 같은 설정과 의존성을 써서 다시 실패한다 |

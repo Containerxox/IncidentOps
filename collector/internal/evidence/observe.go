@@ -2,6 +2,7 @@ package evidence
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"time"
 
@@ -16,7 +17,11 @@ import (
 func (c *Collector) Observe(ctx context.Context, st *incident.State) (*incident.RecoveryObserved, error) {
 	c.defaults()
 	la, k := st.LastAction, st.Key
-	if la == nil || la.Kind != "pod_delete" || k.Namespace != c.Cfg.TargetNamespace {
+	if la == nil || k.Namespace != c.Cfg.TargetNamespace {
+		return nil, nil
+	}
+	fix, isFix := configFix(st)
+	if la.Kind != "pod_delete" && !(la.Kind == "pr_merge" && isFix) {
 		return nil, nil
 	}
 	plan := PlanFor(k, c.Cfg.TargetNamespace, PlanOptions{})
@@ -40,6 +45,19 @@ func (c *Collector) Observe(ctx context.Context, st *incident.State) (*incident.
 	}
 	out := &incident.RecoveryObserved{Deployment: name, Desired: want(d.Spec.Replicas)}
 	since := la.ExecutedAt.Truncate(time.Second)
+	if isFix {
+		if q, ok := containerLimit(d, fix.Container); ok {
+			out.MemoryLimit = q.String()
+		}
+		u, err := c.Kube.GetCustom(cctx, GVRApplication, c.Cfg.ArgoNamespace, la.ArgoApp)
+		if err != nil {
+			return nil, err
+		}
+		if u != nil {
+			app := SummarizeApplication(u, "")
+			out.ArgoRevision, out.ArgoSync, out.ArgoHealth = fmt.Sprint(app["revision"]), fmt.Sprint(app["sync"]), fmt.Sprint(app["health"])
+		}
+	}
 	for _, p := range pods {
 		if p.DeletionTimestamp != nil || string(p.UID) == la.PodUID || !ownedByDeployment(&p, name) {
 			continue

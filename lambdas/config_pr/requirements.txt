@@ -1,0 +1,6 @@
+# Lambda 배포 묶음에 함께 넣는다.
+boto3==1.45.5
+# GitHub App JWT 서명(RS256)
+cryptography==51.0.1
+# Config 매니페스트 해석
+PyYAML==6.0.3

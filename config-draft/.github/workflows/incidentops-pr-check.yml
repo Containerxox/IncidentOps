@@ -1,0 +1,31 @@
+# 필수 검사 pr-check. 검사 스크립트는 base(main)에서 받는다: PR 브랜치가 검사기를 바꿔도 영향이 없다.
+name: pr-check
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  pr-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: check
+        env:
+          # PR 에서 온 문자열은 셸에 직접 끼워 넣지 않고 환경 변수로 넘긴다
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
+          # IncidentOps App 의 로그인("<slug>[bot]"). App 을 만든 뒤 적는다. 비어 있으면 모든 Bot PR 을 검사한다
+          INCIDENTOPS_APP_LOGIN: ""
+        run: |
+          git fetch --no-tags origin "pull/${NUMBER}/head"
+          pip install --quiet pyyaml==6.0.3
+          python scripts/check_incidentops_pr.py --base HEAD --head "$HEAD_SHA" --head-ref "$HEAD_REF" --author-type "$AUTHOR_TYPE" --author-login "$AUTHOR_LOGIN" --app-login "$INCIDENTOPS_APP_LOGIN"
