@@ -53,12 +53,17 @@ func (c *Collector) Applied(ctx context.Context, st *incident.State) (bool, time
 }
 
 // podReplaced 는 Pod 삭제 뒤 새 Pod 가 만들어져 Ready 가 됐는가다.
+//
+// 시각 비교: Pod 의 creationTimestamp 는 초 단위로 잘린 값이고 executed_at 은 밀리초까지 있다. 삭제 직후 같은 초에 만들어진
+// 새 Pod 를 놓치지 않도록 executed_at 도 초 단위로 내려 비교한다. 이때 삭제 직전 같은 초에 만들어진 기존 Pod 는 시각으로 구분할 수
+// 없으므로, 이 Deployment 소속의 Ready Pod 를 직접 세어 원하는 수를 채웠는지도 본다(Deployment status 는 늦게 갱신될 수 있다).
 func (c *Collector) podReplaced(ctx context.Context, st *incident.State) (bool, time.Time, string, error) {
 	la, k := st.LastAction, st.Key
 	plan := PlanFor(k, c.Cfg.TargetNamespace, PlanOptions{})
 	if k.Namespace != c.Cfg.TargetNamespace || len(plan.Deployments) == 0 {
 		return false, time.Time{}, "", uncertain("Pod 재생성을 확인할 Deployment 가 없다(%s/%s)", k.Namespace, k.Workload)
 	}
+	since := la.ExecutedAt.Truncate(time.Second)
 	var at time.Time
 	for _, name := range plan.Deployments {
 		d, err := c.Kube.GetDeployment(ctx, k.Namespace, name)
@@ -80,15 +85,20 @@ func (c *Collector) podReplaced(ctx context.Context, st *incident.State) (bool, 
 			return false, time.Time{}, "", err
 		}
 		var newest time.Time
+		readyPods := int32(0)
 		for _, p := range pods {
 			if la.PodUID != "" && string(p.UID) == la.PodUID {
 				return false, time.Time{}, "삭제한 Pod 가 아직 남아 있다(종료 중일 수 있음)", nil
 			}
-			if p.DeletionTimestamp != nil || !p.CreationTimestamp.After(la.ExecutedAt.Time) {
+			if p.DeletionTimestamp != nil || !ownedByDeployment(&p, name) {
 				continue
 			}
 			for _, cond := range p.Status.Conditions {
-				if cond.Type == corev1.PodReady && cond.Status == corev1.ConditionTrue && cond.LastTransitionTime.After(newest) {
+				if cond.Type != corev1.PodReady || cond.Status != corev1.ConditionTrue {
+					continue
+				}
+				readyPods++
+				if !p.CreationTimestamp.Time.Before(since) && cond.LastTransitionTime.After(newest) {
 					newest = cond.LastTransitionTime.UTC()
 				}
 			}
@@ -96,11 +106,21 @@ func (c *Collector) podReplaced(ctx context.Context, st *incident.State) (bool, 
 		if newest.IsZero() {
 			return false, time.Time{}, "실행 뒤 새로 만들어진 Ready Pod 없음(" + name + ")", nil
 		}
+		if n := want(d.Spec.Replicas); readyPods < n {
+			return false, time.Time{}, fmt.Sprintf("Pod 재생성 대기(%s Ready Pod %d/%d)", name, readyPods, n), nil
+		}
 		if newest.After(at) {
 			at = newest
 		}
 	}
 	return true, at, "새 Pod Ready 시각 기준", nil
+}
+
+// ownedByDeployment 는 Pod 가 이 Deployment 의 ReplicaSet 이 만든 것인가다. 라벨만 같은 단독 Pod 나 다른 워크로드의 Pod 를 제외한다.
+// Collector 에는 ReplicaSet 조회 권한이 없으므로 이름으로 본다: Deployment 컨트롤러는 ReplicaSet 이름을 <Deployment>-<pod-template-hash> 로 짓는다.
+func ownedByDeployment(p *corev1.Pod, name string) bool {
+	ref, hash := metav1.GetControllerOf(p), p.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
+	return ref != nil && ref.Kind == "ReplicaSet" && ref.APIVersion == "apps/v1" && hash != "" && ref.Name == name+"-"+hash
 }
 
 // mergeApplied 는 PR 병합이 Argo CD 동기화와 롤링 업데이트로 실제 반영됐는가다.
