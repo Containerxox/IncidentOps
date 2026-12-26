@@ -78,3 +78,6 @@ kiro/tests/
 !kiro/prompts/remediator.md
 !kiro/runbooks/
 !kiro/runbooks/*.md
+
+# 저장소 첫 화면 README 는 추적한다
+!/README.md
